@@ -1,0 +1,508 @@
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+
+// ASM is needed by the build itself (class-name obfuscation runs on the jar), not by the mod.
+buildscript {
+    repositories {
+        maven { url = "https://neoforged.forgecdn.net/releases" }
+    }
+    dependencies {
+        classpath 'org.ow2.asm:asm:9.8'
+        classpath 'org.ow2.asm:asm-commons:9.8'
+    }
+}
+
+plugins {
+    id 'java-library'
+    id 'idea'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+tasks.named('wrapper', Wrapper).configure {
+    distributionType = Wrapper.DistributionType.BIN
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+tasks.named('jar', Jar) {
+    archiveFileName = 'Nilore.jar'
+    // The self-developed patch framework hooks the JVM through a java agent, so the mod jar is
+    // also a valid agent jar. PatchAgent only publishes the Instrumentation handle; the actual
+    // transformer is created from mod code once the patch classes are visible.
+    manifest {
+        attributes(
+                'Premain-Class'            : 'tech.nilore.asm.patch.loader.PatchAgent',
+                'Agent-Class'              : 'tech.nilore.asm.patch.loader.PatchAgent',
+                'Can-Retransform-Classes'  : 'true'
+        )
+    }
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(project.java_version as int)
+
+sourceSets.main.resources {
+    srcDir 'src/generated/resources'
+}
+
+repositories.clear()
+repositories {
+    maven { url = "https://neoforged.forgecdn.net/releases" }
+    maven { url = "https://neoforged.forgecdn.net/mojang-meta" }
+    maven { url = "https://libraries.minecraft.net/" }
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            // The patch framework needs the JVM agent, and the agent is this same jar.
+            jvmArgument "-javaagent:${layout.buildDirectory.file('libs/Nilore.jar').get().asFile.absolutePath}"
+            taskBefore(tasks.named('jar'))
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+
+    // ASM is provided at runtime by ModLauncher (asm-9.8), so it must not be bundled into the jar:
+    // shipping our own copy would collide with the launcher's classes.
+    compileOnly 'org.ow2.asm:asm:9.8'
+    compileOnly 'org.ow2.asm:asm-tree:9.8'
+    compileOnly 'org.ow2.asm:asm-util:9.8'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xmaxerrs', '20000', '-Xlint:none', '-nowarn']
+}
+
+tasks.register('extractRuntimeClasspath', Copy) {
+    from configurations.runtimeClasspath
+    into layout.buildDirectory.dir('runtimeClasspath')
+}
+
+
+
+// ===== Build-time class-name obfuscation =====
+//
+// Renames every `tech.nilore.**` class to a fresh random 16-char name, so the distributed jar
+// carries no original class names. Method/field names are preserved so reflection, JNI lookups,
+// NeoForge's annotation scan and the manifest member contracts keep working.
+//
+// Two names live OUTSIDE the bytecode the remapper rewrites and are propagated explicitly:
+//   tech.nilore.asm.patch.loader.PatchAgent -> jar manifest Premain-Class / Agent-Class
+//   tech.nilore.dll.ModuleInit              -> native/dll/src/generated_names.h (OZ_BRIDGE_FQCN)
+//
+// Every class goes into ONE shared random package so package-private members between same-package
+// classes still resolve; flattening only widens access, it never breaks it.
+ext.obfuscateJar = { File jarFile, File mappingOut ->
+    def owned = { String internal -> internal.startsWith('tech/nilore/') }
+
+    def ownedNames = []
+    new java.util.zip.ZipFile(jarFile).withCloseable { zf ->
+        for (entry in Collections.list(zf.entries())) {
+            if (!entry.directory && entry.name.endsWith('.class')) {
+                def internal = entry.name.substring(0, entry.name.length() - 6)
+                if (owned(internal)) ownedNames << internal
+            }
+        }
+    }
+    if (ownedNames.isEmpty()) {
+        logger.lifecycle("obfuscateJar: no original class names in ${jarFile.name} (already obfuscated) — skipping")
+        return
+    }
+
+    def typeMap = [:]
+    def usedNames = new HashSet()
+    def secureRandom = new java.security.SecureRandom()
+    def leadAlphabet = (('a'..'z') + ('A'..'Z')).join('')
+    def nameAlphabet = (('a'..'z') + ('A'..'Z') + ('0'..'9')).join('')
+    def randomName = {
+        def sb = new StringBuilder(16)
+        sb.append(leadAlphabet.charAt(secureRandom.nextInt(leadAlphabet.length())))
+        15.times { sb.append(nameAlphabet.charAt(secureRandom.nextInt(nameAlphabet.length()))) }
+        sb.toString()
+    }
+    def obfPackage = randomName()
+    ownedNames.each { internal ->
+        def newName
+        while (true) { newName = randomName(); if (usedNames.add(newName)) break }
+        typeMap[internal] = obfPackage + '/' + newName
+    }
+
+    // Class names embedded as String literals (Class.forName etc.), dotted and slashed forms.
+    def stringMap = [:]
+    typeMap.each { o, n ->
+        stringMap[o.replace('/', '.')] = n.replace('/', '.')
+        stringMap[o] = n
+    }
+
+    def remapper = new Remapper() {
+        String map(String internalName) {
+            def n = typeMap[internalName]
+            return n != null ? n : internalName
+        }
+
+        Object mapValue(Object value) {
+            if (value instanceof String) {
+                def repl = stringMap[value]
+                if (repl != null) return repl
+            }
+            return super.mapValue(value)
+        }
+    }
+
+    def tmp = new File(jarFile.parentFile, jarFile.name + '.obf')
+    tmp.delete()
+    new java.util.zip.ZipFile(jarFile).withCloseable { zf ->
+        new java.util.zip.ZipOutputStream(new FileOutputStream(tmp)).withCloseable { zos ->
+            for (entry in Collections.list(zf.entries())) {
+                if (entry.directory) continue
+                def name = entry.name
+                byte[] bytes = zf.getInputStream(entry).bytes
+                if (name.endsWith('.class')) {
+                    def internal = name.substring(0, name.length() - 6)
+                    if (owned(internal)) {
+                        def cr = new ClassReader(bytes)
+                        def cw = new ClassWriter(0)
+                        // Drop the original SourceFile name, keep line numbers for stack traces.
+                        def stripSource = new ClassVisitor(Opcodes.ASM9, cw) {
+                            void visitSource(String source, String debug) { super.visitSource(null, null) }
+                        }
+                        cr.accept(new ClassRemapper(stripSource, remapper), 0)
+                        bytes = cw.toByteArray()
+                        name = typeMap[internal] + '.class'
+                    }
+                    zos.putNextEntry(new java.util.zip.ZipEntry(name)); zos.write(bytes); zos.closeEntry()
+                } else if (name == 'META-INF/MANIFEST.MF') {
+                    def mf = new java.util.jar.Manifest(new ByteArrayInputStream(bytes))
+                    def attrs = mf.getMainAttributes()
+                    ['Premain-Class', 'Agent-Class'].each { key ->
+                        def v = attrs.getValue(key)
+                        if (v != null) {
+                            def internal = v.replace('.', '/')
+                            if (typeMap.containsKey(internal)) attrs.putValue(key, typeMap[internal].replace('/', '.'))
+                        }
+                    }
+                    def bos = new ByteArrayOutputStream(); mf.write(bos)
+                    zos.putNextEntry(new java.util.zip.ZipEntry(name)); zos.write(bos.toByteArray()); zos.closeEntry()
+                } else if (name.startsWith('META-INF/') &&
+                        (name.endsWith('.SF') || name.endsWith('.RSA') || name.endsWith('.DSA') || name.endsWith('.EC'))) {
+                    // Drop signature files — renaming class entries invalidates their digests.
+                } else {
+                    zos.putNextEntry(new java.util.zip.ZipEntry(name)); zos.write(bytes); zos.closeEntry()
+                }
+            }
+        }
+    }
+    if (!jarFile.delete()) throw new GradleException("obfuscateJar: could not delete ${jarFile}")
+    if (!tmp.renameTo(jarFile)) throw new GradleException("obfuscateJar: could not move ${tmp} -> ${jarFile}")
+
+    mappingOut.parentFile.mkdirs()
+    mappingOut.withWriter('UTF-8') { w ->
+        typeMap.sort { it.key }.each { o, n -> w.writeLine("${o.replace('/', '.')} -> ${n.replace('/', '.')}") }
+    }
+
+    // The native DLL loads the bridge by this generated name, so the mapping always matches.
+    def bridgeFqcn = typeMap['tech/nilore/dll/ModuleInit'].replace('/', '.')
+    def header = file('native/dll/src/generated_names.h')
+    header.parentFile.mkdirs()
+    header.text = """\
+// AUTO-GENERATED by build.gradle (ext.obfuscateJar). DO NOT EDIT, DO NOT COMMIT.
+// Every tech.nilore.** class is renamed at build time; this carries the generated FQCN of the
+// DLL bridge (originally tech.nilore.dll.ModuleInit) so the native loader can request it by name.
+// load(String, ClassLoader) is preserved by the rename, so main.cpp's GetStaticMethodID still works.
+#pragma once
+#define OZ_BRIDGE_FQCN "${bridgeFqcn}"
+"""
+
+    logger.lifecycle("obfuscateJar: renamed ${typeMap.size()} classes in ${jarFile.name}; " +
+            "bridge=${bridgeFqcn}; mapping -> ${mappingOut}")
+}
+
+tasks.register('obfuscateClasses') {
+    group = 'native'
+    description = 'Rename every tech.nilore class to an opaque name in the built jar (class names only).'
+    dependsOn tasks.named('jar')
+    doLast {
+        obfuscateJar(tasks.jar.archiveFile.get().asFile, file("$buildDir/rename-mapping.txt"))
+    }
+}
+
+// ===== Native build (DLL injection path) =====
+//
+// Produces:
+//   native/build/dll/Release/OpenZen.dll      - injectable DLL with the embedded obfuscated jar
+//   build/dist/OpenNiloreLoader.exe           - Qt GUI injector (the DLL is embedded in it)
+//
+// Requires JAVA_HOME (jni.h/jvmti.h), CMake (PATH, Visual Studio, or standalone), MSVC and vcpkg
+// (static Qt6). The native product names are kept verbatim from the source project so the copy
+// stays byte-comparable; rename the CMake targets if you want your own branding.
+def nativeDir = file('native')
+def nativeBuildDir = file("$nativeDir/build")
+
+ext.findCmake = {
+    try {
+        def p = ['cmd', '/c', 'where', 'cmake'].execute()
+        def out = new StringBuilder()
+        p.consumeProcessOutput(out, new StringBuilder())
+        p.waitForOrKill(2000)
+        if (p.exitValue() == 0) {
+            def first = out.toString().readLines().find { it?.trim() }
+            if (first) return first.trim()
+        }
+    } catch (Exception ignored) {}
+    def pf86 = System.getenv('ProgramFiles(x86)') ?: 'C:/Program Files (x86)'
+    def vswhere = "${pf86}/Microsoft Visual Studio/Installer/vswhere.exe"
+    if (file(vswhere).exists()) {
+        try {
+            def out = new StringBuilder()
+            def p = [vswhere, '-latest', '-products', '*',
+                     '-requires', 'Microsoft.VisualStudio.Component.VC.CMake.Project',
+                     '-property', 'installationPath'].execute()
+            p.consumeProcessOutput(out, new StringBuilder())
+            p.waitForOrKill(5000)
+            def vsPath = out.toString().trim()
+            if (vsPath) {
+                def cmakeExe = "${vsPath}/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+                if (file(cmakeExe).exists()) return cmakeExe
+            }
+        } catch (Exception ignored) {}
+    }
+    def pf = System.getenv('ProgramFiles') ?: 'C:/Program Files'
+    def lad = System.getenv('LOCALAPPDATA') ?: ''
+    for (path in ["${pf}/CMake/bin/cmake.exe", "${pf86}/CMake/bin/cmake.exe", "${lad}/Programs/CMake/bin/cmake.exe"]) {
+        if (path && file(path).exists()) return path
+    }
+    return null
+}
+
+def cmakeMissingMessage =
+        'CMake not found. Install one of:\n' +
+        '  - Standalone CMake: https://cmake.org/download/ (add to PATH)\n' +
+        '  - Visual Studio 2022 with "C++ CMake tools for Windows" workload\n' +
+        'After installing, re-run ./gradlew dll'
+
+ext.findVcpkg = {
+    def envRoot = System.getenv('VCPKG_ROOT')
+    def candidates = []
+    if (envRoot) candidates << envRoot
+    candidates += ['C:/vcpkg', 'D:/vcpkg', "${System.getProperty('user.home')}/vcpkg"]
+    ['C:/', 'D:/'].each { drive ->
+        def root = file(drive)
+        if (root.isDirectory()) {
+            root.listFiles().each { f ->
+                if (f.isDirectory() && f.name ==~ /^vcpkg(-.*)?$/) {
+                    candidates << f.absolutePath.replace('\\', '/')
+                }
+            }
+        }
+    }
+    for (root in candidates) {
+        if (root && file("$root/scripts/buildsystems/vcpkg.cmake").exists()) return root
+    }
+    return null
+}
+
+def vcpkgMissingMessage =
+        'vcpkg not found. The Qt-based loader needs vcpkg for static Qt6.\n' +
+        'One-time setup:\n' +
+        '  git clone https://github.com/microsoft/vcpkg.git C:/vcpkg\n' +
+        '  C:/vcpkg/bootstrap-vcpkg.bat\n' +
+        'Then re-run ./gradlew dll - the first run builds static Qt (30 min to 2 h).'
+
+ext.gitShortRevision = {
+    def envRev = System.getenv('OPENZEN_BUILD_REVISION')
+    if (envRev && !envRev.allWhitespace) return envRev.trim().take(7)
+    try {
+        def p = ['git', 'rev-parse', '--short=7', 'HEAD'].execute(null, project.rootDir)
+        def out = new StringBuilder()
+        p.consumeProcessOutput(out, new StringBuilder())
+        p.waitForOrKill(2000)
+        if (p.exitValue() == 0) {
+            def v = out.toString().trim()
+            if (v) return v
+        }
+    } catch (Exception ignored) {}
+    return null
+}
+
+// ===== Minimal java agent jar =====
+//
+// Agent_OnAttach receives THIS jar, never the client jar: instrument.dll appends the jar
+// it is handed to the system class loader search path, so passing the client jar made the
+// JVM define client classes (tech.nilore.modules.Module among them) on a loader that cannot
+// see minecraft@1.21.11 -> "duplicate class definition" on the game loader, then
+// NoClassDefFoundError: net/minecraft/client/Minecraft at runtime.
+//
+// PatchAgent is dependency free and hands the Instrumentation handle over through the
+// "nilore.patch.instrumentation" system property, so the client-jar copy of PatchAgent
+// (renamed by obfuscation) still resolves the same handle. Only that one class ships here.
+tasks.register('agentJar', Jar) {
+    group = 'native'
+    description = 'Build native/agent.jar: the dependency-free PatchAgent only.'
+    archiveFileName = 'agent.jar'
+    destinationDirectory = nativeDir
+    from(sourceSets.main.output) {
+        include 'tech/nilore/asm/patch/loader/PatchAgent*.class'
+    }
+    manifest {
+        attributes(
+                'Premain-Class'           : 'tech.nilore.asm.patch.loader.PatchAgent',
+                'Agent-Class'             : 'tech.nilore.asm.patch.loader.PatchAgent',
+                'Can-Retransform-Classes' : 'true'
+        )
+    }
+}
+
+tasks.register('stageNativeJar', Copy) {
+    group = 'native'
+    description = 'Stage the obfuscated jar at native/nilore.jar so the DLL resource compiler can embed it.'
+    dependsOn 'obfuscateClasses', 'agentJar'
+    from { tasks.jar.archiveFile }
+    into nativeDir
+    rename { 'nilore.jar' }
+}
+
+tasks.register('configureNative', Exec) {
+    group = 'native'
+    description = 'Run CMake configure on the native sub-projects (DLL + Loader).'
+    dependsOn 'stageNativeJar'
+    workingDir nativeDir
+    commandLine 'cmake', '-S', '.', '-B', 'build', '-A', 'x64'
+    if (System.getenv('GITHUB_ACTIONS') == null) {
+        environment 'VCPKG_MAX_CONCURRENCY', '1'
+    }
+    doFirst {
+        def cmake = findCmake()
+        if (!cmake) throw new GradleException(cmakeMissingMessage)
+        def vcpkg = findVcpkg()
+        if (!vcpkg) throw new GradleException(vcpkgMissingMessage)
+        def rev = gitShortRevision()
+        logger.lifecycle("Using CMake : ${cmake}")
+        logger.lifecycle("Using vcpkg : ${vcpkg}")
+        logger.lifecycle("Build rev   : ${rev ?: '(unknown)'}")
+        def args = [cmake, '-S', '.', '-B', 'build', '-A', 'x64',
+                "-DCMAKE_TOOLCHAIN_FILE=${vcpkg}/scripts/buildsystems/vcpkg.cmake",
+                '-DVCPKG_TARGET_TRIPLET=x64-windows-static',
+                '-DVCPKG_HOST_TRIPLET=x64-windows-static']
+        if (rev) args << "-DOPENZEN_BUILD_REVISION=${rev}"
+        commandLine args
+    }
+}
+
+tasks.register('buildNative', Exec) {
+    group = 'native'
+    description = 'Compile OpenZen.dll and OpenNiloreLoader.exe with CMake.'
+    dependsOn 'configureNative'
+    workingDir nativeDir
+    commandLine 'cmake', '--build', 'build', '--config', 'Release'
+    doFirst {
+        def cmake = findCmake()
+        if (!cmake) throw new GradleException(cmakeMissingMessage)
+        def jobs = (System.getenv('GITHUB_ACTIONS') == null) ? 1 : Runtime.runtime.availableProcessors()
+        logger.lifecycle("Parallel jobs: ${jobs}")
+        commandLine cmake, '--build', 'build', '--config', 'Release', '--parallel', jobs.toString()
+    }
+}
+
+tasks.register('packageDist') {
+    group = 'native'
+    description = 'Collect the Loader EXE into build/dist (the DLL is embedded inside it).'
+    dependsOn 'buildNative'
+    doLast {
+        def src = file("$nativeBuildDir/loader/Release/OpenNiloreLoader.exe")
+        if (!src.isFile()) {
+            throw new GradleException("Expected OpenNiloreLoader.exe at ${src} after buildNative; missing")
+        }
+        copy {
+            from src
+            into "$buildDir/dist"
+        }
+        logger.lifecycle("Packaged ${src.length()} bytes -> ${buildDir}/dist/${src.name}")
+    }
+}
+
+ext.findUpx = {
+    try {
+        def p = ['cmd', '/c', 'where', 'upx'].execute()
+        def out = new StringBuilder()
+        p.consumeProcessOutput(out, new StringBuilder())
+        p.waitForOrKill(2000)
+        if (p.exitValue() == 0) {
+            def first = out.toString().readLines().find { it?.trim() }
+            if (first) return first.trim()
+        }
+    } catch (Exception ignored) {}
+    return null
+}
+
+tasks.register('upxCompress') {
+    group = 'native'
+    description = 'Run UPX --best --lzma on the packaged loader; no-op when upx is missing.'
+    dependsOn 'packageDist'
+    doLast {
+        def exe = file("$buildDir/dist/OpenNiloreLoader.exe")
+        if (!exe.isFile()) throw new GradleException("packageDist did not produce ${exe}")
+        def upx = findUpx()
+        if (!upx) {
+            logger.warn('upx not on PATH; skipping compression. Install from https://upx.github.io/')
+            return
+        }
+        def before = exe.length()
+        exec { commandLine upx, '--best', '--lzma', exe.absolutePath }
+        def after = exe.length()
+        logger.lifecycle(String.format('UPX: %,d -> %,d bytes (%.1f%% of original)',
+                before, after, after * 100.0 / before))
+    }
+}
+
+tasks.register('dll') {
+    group = 'native'
+    description = 'Build the injectable DLL and the GUI loader (final dist artifacts).'
+    dependsOn 'packageDist'
+}
+
+tasks.register('cleanNative', Delete) {
+    group = 'native'
+    description = 'Remove native/build/ and the staged native/nilore.jar.'
+    delete nativeBuildDir
+    delete file("$nativeDir/nilore.jar")
+}
+
+tasks.named('clean').configure {
+    dependsOn 'cleanNative'
+}

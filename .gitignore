@@ -1,0 +1,75 @@
+# Gradle
+/.gradle/
+/.kotlin/
+/build/
+/build-dev/
+/out/
+/bin/
+.gradle/
+local.properties
+*.hprof
+
+# Keep the Gradle wrapper committed
+!/gradle/wrapper/gradle-wrapper.jar
+!/gradle-wrapper.properties
+!/gradlew
+!/gradlew.bat
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+nbproject/
+*.swp
+*~
+
+# Local development/runtime data
+/run/
+/logs/
+/crash-reports/
+/saves/
+/screenshots/
+/work/
+/.claude/
+/.claude/worktrees/
+/.workbuddy/
+.workbuddy/
+.workbuddy/**
+
+# Native CMake and vcpkg outputs
+/native/build/
+/native/build-dev/
+/native/vcpkg_installed/
+/native/nilore.jar
+/native/dll/src/generated_names.h
+/native/CMakeUserPresets.json
+/native/CMakePresets.local.json
+
+# Compiler and linker outputs
+*.obj
+*.o
+*.pch
+*.pdb
+*.ilk
+*.exp
+*.tlog
+*.class
+
+# Logs, temporary files, and OS metadata
+*.log
+hs_err_pid*
+replay_pid*
+*.tmp
+*.bak
+*.obf
+*.orig
+*.rej
+.DS_Store
+Thumbs.db
+desktop.ini
+/_backup_before_migration/

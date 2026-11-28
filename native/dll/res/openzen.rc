@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDR_NILORE_JAR RCDATA "nilore.jar"
+IDR_NILORE_AGENT RCDATA "agent.jar"

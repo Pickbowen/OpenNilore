@@ -1,0 +1,21 @@
+license="All Rights Reserved"
+
+[[mods]]
+modId="nilore"
+version="1"
+displayName="Nilore"
+authors="Pickbowen"
+description='''Nilore'''
+[[dependencies.nilore]]
+modId="neoforge"
+type="required"
+versionRange="[21.11.45,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.nilore]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.11]"
+ordering="NONE"
+side="BOTH"
