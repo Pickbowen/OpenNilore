@@ -17,7 +17,9 @@ import tech.nilore.utils.LogUtils;
 import tech.nilore.utils.NetworkUtils;
 import tech.nilore.utils.ServerUtils;
 import tech.nilore.utils.TickTimeHelper;
+import tech.nilore.utils.movement.MovementFreezeManager;
 import tech.nilore.utils.renderer.Fonts;
+import tech.nilore.utils.AttackTracker;
 import tech.nilore.utils.rotation.RotationManager;
 import tech.nilore.values.HasValueManager;
 import tech.nilore.values.ValueManager;
@@ -72,6 +74,8 @@ public class Nilore {
       this.eventManager.register(getInstance());
       this.eventManager.register(this.eventWrapper);
       this.eventManager.register(new RotationManager());
+      this.eventManager.register(new MovementFreezeManager());
+      this.eventManager.register(new AttackTracker());
       this.eventManager.register(new NetworkUtils());
       this.eventManager.register(new ServerUtils());
       this.eventManager.register(new EntityWatcher());

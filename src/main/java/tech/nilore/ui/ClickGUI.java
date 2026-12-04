@@ -13,7 +13,6 @@ import tech.nilore.utils.MathUtils;
 import tech.nilore.utils.RenderUtils;
 import tech.nilore.utils.SmoothAnimationTimer;
 import tech.nilore.utils.StencilUtils;
-import tech.nilore.utils.StringUtils;
 import tech.nilore.utils.TimeHelper;
 import tech.nilore.utils.renderer.Fonts;
 import tech.nilore.utils.renderer.text.CustomTextRenderer;
@@ -525,12 +524,6 @@ public class ClickGUI extends Screen {
                animation.update(true);
                float scale = 0.4F;
                CustomTextRenderer font = Fonts.opensans;
-               int heightOffset = 0;
-               if (StringUtils.containChinese(value.getName())) {
-                  font = Fonts.harmony;
-                  scale = 0.325F;
-                  heightOffset = 2;
-               }
 
                float currentLength = font.getWidth(value.getName(), (double)scale) + 23.0F;
                if (x + currentLength + 20.0F > windowWidth - 155.0F) {
@@ -552,7 +545,7 @@ public class ClickGUI extends Screen {
                   g,
                   value.getName(),
                   (double)(windowX + 155.0F + x),
-                  (double)(windowY + valueHeight + motion + 19.0F + (float)heightOffset),
+                  (double)(windowY + valueHeight + motion + 19.0F),
                   Color.WHITE,
                   true,
                   (double)scale

@@ -248,7 +248,14 @@ public class HUD extends Module {
 
       for (Vector4f matrix : this.blurMatrices) {
          if (matrix.z() > 0.0F && matrix.w() > 0.0F) {
-            RenderUtils.drawRoundedRect(e.getStack(), matrix.x(), matrix.y(), matrix.z(), matrix.w(), 2.0F, 1073741824);
+            RenderUtils.fill(
+               e.getStack(),
+               matrix.x(),
+               matrix.y(),
+               matrix.x() + matrix.z(),
+               matrix.y() + matrix.w(),
+               1073741824
+            );
          }
       }
    }

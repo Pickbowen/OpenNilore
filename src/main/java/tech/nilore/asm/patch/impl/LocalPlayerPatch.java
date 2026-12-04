@@ -23,6 +23,8 @@ import tech.nilore.events.impl.EventMotion;
 import tech.nilore.events.impl.EventSlowdown;
 import tech.nilore.events.impl.EventSprint;
 import tech.nilore.events.impl.EventUpdate;
+import tech.nilore.modules.impl.misc.Disabler;
+import tech.nilore.utils.MoveUtils;
 
 /**
  * Local player movement hooks, formerly {@code tech.mixin.MixinLocalPlayer}.
@@ -52,6 +54,7 @@ public final class LocalPlayerPatch {
         }
         Nilore.getInstance().getEventManager().call(new EventUpdate());
         Nilore.getInstance().getEventManager().call(new EventSprint());
+        Access.call(Minecraft.getInstance(), "handleKeybinds");
     }
 
     @WrapInvoke(
@@ -92,6 +95,11 @@ public final class LocalPlayerPatch {
     public static void sendPosition(LocalPlayer player) {
         if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
             return;
+        }
+        if (!player.onGround()) {
+            MoveUtils.countData = 0;
+        } else {
+            MoveUtils.countData++;
         }
         EventMotion pre = new EventMotion(EventType.PRE, player.getX(), player.getY(), player.getZ(),
                 player.getYRot(), player.getXRot(), player.onGround());
@@ -139,6 +147,7 @@ public final class LocalPlayerPatch {
                 player.connection.send(new StatusOnly(pre.isOnGround(), player.horizontalCollision));
             }
 
+            Disabler.flush();
             if (moved) {
                 Access.set(player, "xLast", pre.getX());
                 Access.set(player, "yLast", pre.getY());

@@ -154,6 +154,10 @@ public final class PatchBootstrap {
         if (!pending.isEmpty()) {
             LOGGER.info("Patches waiting for class load: {}", pending);
         }
+        if (local.skippedCount() > 0) {
+            LOGGER.error("{} handler(s) were skipped during retransformation — see the errors above; those hooks do not exist in this session",
+                    local.skippedCount());
+        }
         return true;
     }
 

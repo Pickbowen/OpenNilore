@@ -14,6 +14,7 @@ import tech.nilore.modules.impl.render.watermark.BlurRect;
 import tech.nilore.modules.impl.render.watermark.ExhibitionStyle;
 import tech.nilore.modules.impl.render.watermark.NavenStyle;
 import tech.nilore.modules.impl.render.watermark.NeverloseStyle;
+import tech.nilore.modules.impl.render.watermark.SimpleStyle;
 import tech.nilore.utils.RenderUtils;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.BooleanValue;
@@ -28,7 +29,7 @@ import tech.nilore.values.impl.ModeValue;
 public class Watermark extends Module {
    public ModeValue style = ValueBuilder.create(this, "Style")
       .setDefaultModeIndex(2)
-      .setModes("Neverlose", "Naven", "Exhibition")
+      .setModes("Neverlose", "Naven", "Exhibition", "Simple")
       .build()
       .getModeValue();
    public BooleanValue showFps = ValueBuilder.create(this, "Show FPS")
@@ -53,6 +54,7 @@ public class Watermark extends Module {
    private final NeverloseStyle neverloseStyle = new NeverloseStyle();
    private final NavenStyle navenStyle = new NavenStyle();
    private final ExhibitionStyle exhibitionStyle = new ExhibitionStyle();
+   private final SimpleStyle simpleStyle = new SimpleStyle();
 
    @EventTarget
    public void onRender(EventRender2D e) {
@@ -65,6 +67,7 @@ public class Watermark extends Module {
       switch (this.style.getCurrentMode()) {
          case "Neverlose" -> this.neverloseStyle.render(guiGraphics, this, this.blurRects);
          case "Naven" -> this.navenStyle.render(guiGraphics, this, this.blurRects);
+         case "Simple" -> this.simpleStyle.render(guiGraphics, this, this.blurRects);
          case "Exhibition" -> this.exhibitionStyle.render(guiGraphics, this, this.blurRects);
       }
    }

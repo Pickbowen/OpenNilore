@@ -51,13 +51,7 @@ public class NetworkUtils {
             totalTime = Math.round(timer.getLastDelay());
             lagging.setCreateTime(System.currentTimeMillis());
             lagging.setLevel(NotificationLevel.WARNING);
-            Aura aura = getAura();
-            if (aura != null && aura.isDisableOnLag() && aura.isEnabled()) {
-               aura.setEnabled(false);
-               lagging.setMessage("Server lagging! Aura disabled. (" + totalTime + "ms)");
-            } else {
-               lagging.setMessage("Server lagging! (" + totalTime + "ms)");
-            }
+            lagging.setMessage("Server lagging! (" + totalTime + "ms)");
 
             Nilore.getInstance().getNotificationManager().addNotification(lagging);
          } else {

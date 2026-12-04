@@ -11,7 +11,6 @@ import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.modules.impl.move.Scaffold;
 import tech.nilore.utils.InventoryUtils;
-import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.TimeHelper;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.BooleanValue;
@@ -22,10 +21,6 @@ import java.util.List;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
-import net.minecraft.network.protocol.common.ServerboundPongPacket;
-import net.minecraft.network.protocol.common.custom.DiscardedPayload;
-import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
@@ -62,11 +57,6 @@ public class ChestStealer extends Module {
       .build()
       .getFloatValue();
    private final BooleanValue pickEnderChest = ValueBuilder.create(this, "Ender Chest").setDefaultBooleanValue(false).build().getBooleanValue();
-   private final BooleanValue danger = ValueBuilder.create(this, "Danger")
-      .setDefaultBooleanValue(false)
-      .setVisibility(() -> this.delay.getCurrentValue() <= 0.0F)
-      .build()
-      .getBooleanValue();
    private AbstractContainerMenu pendingMenu;
    private boolean hasPendingClick;
    private int pendingSlot = -1;
@@ -197,12 +187,7 @@ public class ChestStealer extends Module {
    private void clickInstant(ChestMenu menu, List<Integer> slots) {
       clickDelayMs = (long)this.delay.getCurrentValue();
       for (int slot : slots) {
-         if (this.danger.getCurrentValue() && mc.getConnection() != null) {
-            PacketUtils.sendPacket(new ServerboundCustomPayloadPacket(new DiscardedPayload(Identifier.fromNamespaceAndPath("minecraft", "test"))));
-            PacketUtils.sendPacket(new ServerboundPongPacket(Integer.MAX_VALUE));
-         }
-
-         mc.gameMode.handleInventoryMouseClick(menu.containerId, slot, 1, ClickType.QUICK_MOVE, mc.player);
+         mc.gameMode.handleInventoryMouseClick(menu.containerId, slot, 0, ClickType.QUICK_MOVE, mc.player);
       }
 
       actionTimer.reset();

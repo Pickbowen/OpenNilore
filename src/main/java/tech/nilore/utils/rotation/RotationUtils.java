@@ -4,13 +4,14 @@ import tech.nilore.utils.MathHelper;
 import tech.nilore.utils.MathUtils;
 import tech.nilore.utils.Vector2f;
 import java.util.Iterator;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.phys.AABB;
@@ -31,28 +32,12 @@ public class RotationUtils {
       return getLook(mc.player.getYRot(), mc.player.getXRot());
    }
 
-   public static Vector2f getFixedRotation(float yaw, float pitch, float lastYaw, float lastPitch) {
-      float f = (float)((Double)mc.options.sensitivity().get() * 0.6F + 0.2F);
-      float gcd = f * f * f * 1.2F;
-      float deltaYaw = yaw - lastYaw;
-      float deltaPitch = pitch - lastPitch;
-      float fixedDeltaYaw = deltaYaw - deltaYaw % gcd;
-      float fixedDeltaPitch = deltaPitch - deltaPitch % gcd;
-      float fixedYaw = lastYaw + fixedDeltaYaw;
-      float fixedPitch = lastPitch + fixedDeltaPitch;
-      return new Vector2f(fixedYaw, fixedPitch);
-   }
-
    public static Vec3 getLook(float yaw, float pitch) {
       float f = Mth.cos(-yaw * (float) (Math.PI / 180.0) - (float) Math.PI);
       float f1 = Mth.sin(-yaw * (float) (Math.PI / 180.0) - (float) Math.PI);
       float f2 = -Mth.cos(-pitch * (float) (Math.PI / 180.0));
       float f3 = Mth.sin(-pitch * (float) (Math.PI / 180.0));
       return new Vec3((double)(f1 * f2), (double)f3, (double)(f * f2));
-   }
-
-   public static boolean isVecInside(AABB self, Vec3 vec) {
-      return vec.x > self.minX && vec.x < self.maxX && vec.y > self.minY && vec.y < self.maxY && vec.z > self.minZ && vec.z < self.maxZ;
    }
 
    public static Rotation getRotations(Vec3 eye, Vec3 target) {
@@ -140,49 +125,6 @@ public class RotationUtils {
       return diffCalcVector(x, y, z);
    }
 
-   private static boolean checkHitResult(Vec3 eyePos, HitResult result, Entity target) {
-      if (result.getType() == Type.ENTITY && ((EntityHitResult)result).getEntity() == target) {
-         Vec3 intercept = result.getLocation();
-         return isVecInside(getTargetBoundingBox(target), eyePos) || intercept.distanceTo(eyePos) <= 3.0;
-      } else {
-         return false;
-      }
-   }
-
-   private static HitResult rayTrace(Rotation rotations) {
-      double d0 = mc.player.blockInteractionRange();
-      HitResult hitResult = RayTraceUtil.rayCast(d0, 1.0F, false, rotations);
-      Vec3 vec3 = mc.player.getEyePosition(1.0F);
-      boolean flag = false;
-      double d1 = d0;
-      if (d0 > 3.0) {
-         flag = true;
-      }
-
-      d1 *= d1;
-      if (hitResult != null) {
-         d1 = hitResult.getLocation().distanceToSqr(vec3);
-      }
-
-      Vec3 vec31 = getLook(rotations.getYaw(), rotations.getPitch());
-      Vec3 vec32 = vec3.add(vec31.x * d0, vec31.y * d0, vec31.z * d0);
-      AABB aabb = mc.player.getBoundingBox().expandTowards(vec31.scale(d0)).inflate(1.0, 1.0, 1.0);
-      EntityHitResult entityhitresult = ProjectileUtil.getEntityHitResult(
-         mc.player, vec3, vec32, aabb, p_172770_ -> !p_172770_.isSpectator() && p_172770_.isPickable(), d1
-      );
-      if (entityhitresult != null) {
-         Vec3 vec33 = entityhitresult.getLocation();
-         double d2 = vec3.distanceToSqr(vec33);
-         if (flag && d2 > 9.0) {
-            hitResult = BlockHitResult.miss(vec33, Direction.getApproximateNearest(vec31.x, vec31.y, vec31.z), BlockPos.containing(vec33));
-         } else if (d2 < d1 || hitResult == null) {
-            hitResult = entityhitresult;
-         }
-      }
-
-      return hitResult;
-   }
-
    public static Vec3 getVectorForRotation(Rotation rotation) {
       float yawCos = (float)Math.cos((double)(-rotation.getYaw() * (float) (Math.PI / 180.0) - (float) Math.PI));
       float yawSin = (float)Math.sin((double)(-rotation.getYaw() * (float) (Math.PI / 180.0) - (float) Math.PI));
@@ -191,57 +133,181 @@ public class RotationUtils {
       return new Vec3((double)(yawSin * pitchCos), (double)pitchSin, (double)(yawCos * pitchCos));
    }
 
-   public static RotationUtils.Data getRotationDataToEntity(Entity target) {
-      Vec3 playerPosition = new Vec3(mc.player.getX(), mc.player.getY(), mc.player.getZ());
-      Vec3 eyePos = playerPosition.add(0.0, (double)mc.player.getEyeHeight(), 0.0);
-      AABB targetBox = getTargetBoundingBox(target);
-      double minX = targetBox.minX;
-      double minY = targetBox.minY;
-      double minZ = targetBox.minZ;
-      double maxX = targetBox.maxX;
-      double maxY = targetBox.maxY;
-      double maxZ = targetBox.maxZ;
-      double spacing = 0.1;
-      Set<Vec3> points = new LinkedHashSet<>();
-      points.add(new Vec3(minX + maxX / 2.0, minY + maxY / 2.0, minZ + maxZ / 2.0));
-      points.add(getClosestPoint(eyePos, targetBox));
+   public static Rotation computeRotation(Vec3 from, Vec3 to, boolean noise) {
+      Vec3 delta = to.subtract(from);
+      float yaw = Mth.wrapDegrees((float)Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F);
+      float pitch = Mth.wrapDegrees((float)(-Math.toDegrees(Math.atan2(delta.y, Math.sqrt(delta.x * delta.x + delta.z * delta.z)))));
+      float yawNoise = noise ? (float)ThreadLocalRandom.current().nextGaussian() * 5.0F : 0.0F;
+      float pitchNoise = noise ? (float)ThreadLocalRandom.current().nextGaussian() * 2.0F : 0.0F;
+      return new Rotation(yaw + yawNoise, pitch + pitchNoise);
+   }
 
-      for (double x = minX; x <= maxX; x += spacing) {
-         for (double y = minY; y <= maxY; y += spacing) {
-            points.add(new Vec3(x, y, minZ));
-            points.add(new Vec3(x, y, maxZ));
+   public static List<Vec3> collectItems(AABB box) {
+      List<Vec3> points = new ArrayList<>();
+      points.add(box.getCenter());
+      points.add(new Vec3(box.getCenter().x, box.maxY, box.getCenter().z));
+      points.add(new Vec3(box.getCenter().x, box.minY, box.getCenter().z));
+
+      for (double x : new double[]{box.minX, box.maxX}) {
+         for (double y : new double[]{box.minY, box.maxY}) {
+            for (double z : new double[]{box.minZ, box.maxZ}) {
+               points.add(new Vec3(x, y, z));
+            }
          }
       }
 
-      for (double x = minX; x <= maxX; x += spacing) {
-         for (double z = minZ; z <= maxZ; z += spacing) {
-            points.add(new Vec3(x, minY, z));
-            points.add(new Vec3(x, maxY, z));
-         }
+      for (int i = 0; i < 10; i++) {
+         points.add(new Vec3(
+            box.minX + Math.random() * (box.maxX - box.minX),
+            box.minY + Math.random() * (box.maxY - box.minY),
+            box.minZ + Math.random() * (box.maxZ - box.minZ)
+         ));
       }
 
-      for (double y = minY; y <= maxY; y += spacing) {
-         for (double z = minZ; z <= maxZ; z += spacing) {
-            points.add(new Vec3(minX, y, z));
-            points.add(new Vec3(maxX, y, z));
-         }
+      return points;
+   }
+
+   public static Rotation raycast(Entity camera, Entity target, double range) {
+      if (mc.level == null || camera == null || target == null) {
+         return null;
       }
 
-      for (Vec3 point : points) {
-         Rotation bruteRotations = getRotations(eyePos, point);
-         HitResult bruteHitResult = rayTrace(bruteRotations);
-         if (checkHitResult(eyePos, bruteHitResult, target)) {
-            Vec3 location = bruteHitResult.getLocation();
-            return new RotationUtils.Data(
-               eyePos,
-               location,
-               location.distanceTo(eyePos),
-               getFixedRotation(bruteRotations.getYaw(), bruteRotations.getPitch(), RotationManager.lastRotations.x, RotationManager.lastRotations.y)
+      Vec3 eyePos = camera.getEyePosition();
+      Rotation rotation = null;
+      double best = Double.MAX_VALUE;
+
+      for (Vec3 point : collectItems(target.getBoundingBox())) {
+         double dist = eyePos.distanceTo(point);
+         if (dist > range) {
+            continue;
+         }
+
+         BlockHitResult hit = mc.level.clip(new ClipContext(eyePos, point, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+         if (hit.getType() != Type.MISS) {
+            Vec3 pos = hit.getLocation();
+            double dx = eyePos.x - pos.x;
+            double dy = eyePos.y - pos.y;
+            double dz = eyePos.z - pos.z;
+            if (dx * dx + dy * dy + dz * dz >= eyePos.distanceToSqr(point) - 0.01) {
+               continue;
+            }
+         }
+
+         if (dist < best) {
+            best = dist;
+            double dx2 = point.x - eyePos.x;
+            double dy2 = point.y - eyePos.y;
+            double dz2 = point.z - eyePos.z;
+            double horiz = Math.sqrt(dx2 * dx2 + dz2 * dz2);
+            rotation = new Rotation(
+               (float)Math.toDegrees(Math.atan2(dz2, dx2)) - 90.0F,
+               (float)(-Math.toDegrees(Math.atan2(dy2, horiz)))
             );
          }
       }
 
-      return new RotationUtils.Data(eyePos, eyePos, 1000.0, null);
+      return rotation;
+   }
+
+   public static Rotation raycast(Entity target, double range, double d2, float f) {
+      if (mc.player == null || target == null) {
+         return null;
+      }
+
+      Vec3 targetEye = target.getEyePosition();
+      Vec3 eye = mc.player.getEyePosition();
+      AABB box = target.getBoundingBox();
+      double clampY = eye.y < box.minY ? box.minY : Math.min(eye.y, box.maxY);
+      Rotation rotation = computeRotation(eye, new Vec3(targetEye.x, clampY, targetEye.z), false);
+
+      Entity camera = mc.getCameraEntity();
+      EntityHitResult hit = null;
+      if (camera != null) {
+         Vec3 camEye = camera.getEyePosition();
+         Vec3 look = getLook(rotation.getYaw(), rotation.getPitch());
+         Vec3 end = camEye.add(look.x * range, look.y * range, look.z * range);
+         AABB search = camera.getBoundingBox().expandTowards(look.scale(range)).inflate(1.0, 1.0, 1.0);
+         hit = ProjectileUtil.getEntityHitResult(camera, camEye, end, search, entity -> true, range * range);
+      }
+
+      return hit != null && hit.getType() == Type.ENTITY ? rotation : raycastEx(target, range, d2, f);
+   }
+
+   public static Rotation raycastEx(Entity target, double range, double d2, float f) {
+      if (mc.player == null || target == null) {
+         return null;
+      }
+
+      AABB box = target.getBoundingBox();
+      if (f != 0.0F) {
+         box = box.move(
+            (target.getX() - target.xOld) * f,
+            (target.getY() - target.yOld) * f,
+            (target.getZ() - target.zOld) * f
+         );
+      }
+
+      Vec3 eye = mc.player.getEyePosition();
+      Vec3 point = new Vec3(
+         eye.x < box.minX ? box.minX : Math.min(eye.x, box.maxX),
+         eye.y < box.minY ? box.minY : Math.min(eye.y, box.maxY),
+         eye.z < box.minZ ? box.minZ : Math.min(eye.z, box.maxZ)
+      );
+      Rotation rotation = computeRotation(eye, point, false);
+      if (point.subtract(eye).lengthSqr() <= d2 * d2) {
+         return rotation;
+      }
+
+      Entity camera = mc.getCameraEntity();
+      EntityHitResult hit = null;
+      if (camera != null) {
+         Vec3 camEye = camera.getEyePosition();
+         Vec3 look = getLook(rotation.getYaw(), rotation.getPitch());
+         Vec3 end = camEye.add(look.x * range, look.y * range, look.z * range);
+         AABB search = camera.getBoundingBox().expandTowards(look.scale(range)).inflate(1.0, 1.0, 1.0);
+         hit = ProjectileUtil.getEntityHitResult(camera, camEye, end, search, entity -> true, range * range);
+      }
+
+      double max = Math.max(d2, range);
+      return hit != null && hit.getEntity() == target && hit.getLocation().subtract(eye).lengthSqr() <= max * max
+         ? rotation
+         : null;
+   }
+
+   public static RotationUtils.Data getRotationDataToEntity(
+      Entity target, String mode, boolean noise, double range, boolean quantize, boolean requireRaycast
+   ) {
+      Vec3 eye = mc.player.getEyePosition();
+      AABB box = target.getBoundingBox();
+      Rotation rotation = switch (mode) {
+         case "Normal" -> computeRotation(eye, getClosestPoint(eye, box), noise);
+         case "Legit" -> raycast(target, range, 0.0, 1.0F);
+         case "Better" -> raycast(mc.player, target, range);
+         case "Smart" -> AimPointUtils.computeRotation(
+            AimPointUtils.getInner(mc.player, target, mc.getDeltaTracker().getGameTimeDeltaPartialTick(false)));
+         default -> null;
+      };
+
+      if (rotation == null) {
+         return new RotationUtils.Data(eye, eye, 1000.0, null);
+      }
+
+      if (quantize) {
+         float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
+         float f = sensitivity * 0.6F + 0.2F;
+         float gcd = f * f * f * 1.2F;
+         rotation = new Rotation(
+            rotation.getYaw() - rotation.getYaw() % gcd,
+            rotation.getPitch() - rotation.getPitch() % gcd
+         );
+      }
+
+      if (requireRaycast && !rayHitsBox(rotation.getYaw(), rotation.getPitch(), range, box)) {
+         return new RotationUtils.Data(eye, eye, 1000.0, null);
+      }
+
+      Vec3 point = getClosestPoint(eye, box);
+      return new RotationUtils.Data(eye, point, point.distanceTo(eye), new Vector2f(rotation.getYaw(), rotation.getPitch()));
    }
 
    private static AABB getTargetBoundingBox(Entity entity) {

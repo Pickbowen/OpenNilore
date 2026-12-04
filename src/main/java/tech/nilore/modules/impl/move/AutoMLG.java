@@ -109,7 +109,7 @@ public class AutoMLG extends Module {
       Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
       boolean killAuraBusy = aura.isEnabled() && Aura.target != null && mc.player.distanceTo(Aura.target) <= (double)aura.getAimRange();
       Velocity velocity = (Velocity)Nilore.getInstance().getModuleManager().getModule(Velocity.class);
-      boolean velocityBusy = velocity.isEnabled() && Velocity.gotKB;
+      boolean velocityBusy = velocity.isEnabled() && Velocity.activeValue;
       return killAuraBusy || velocityBusy;
    }
 

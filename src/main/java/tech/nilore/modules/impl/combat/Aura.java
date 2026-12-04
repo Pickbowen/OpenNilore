@@ -3,28 +3,30 @@ package tech.nilore.modules.impl.combat;
 import tech.nilore.Nilore;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
-import tech.nilore.events.impl.EventClick;
 import tech.nilore.events.impl.EventRender;
 import tech.nilore.events.impl.EventRespawn;
 import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
+import tech.nilore.modules.ModuleManager;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.misc.KillSay;
 import tech.nilore.modules.impl.misc.Teams;
 import tech.nilore.modules.impl.move.Blink;
+import tech.nilore.modules.impl.move.Scaffold;
 import tech.nilore.modules.impl.move.Stuck;
 import tech.nilore.modules.impl.render.EspRenderTypes;
 import tech.nilore.modules.impl.render.HUD;
 import tech.nilore.modules.impl.render.arraylist.ArrayListRowRenderer;
 import tech.nilore.modules.impl.render.Render3DUtils;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
 import tech.nilore.utils.BlinkingPlayer;
+import tech.nilore.utils.AttackTracker;
 import tech.nilore.utils.ChatUtils;
 import tech.nilore.utils.CpsManager;
 import tech.nilore.utils.FriendManager;
 import tech.nilore.utils.InventoryUtils;
-import tech.nilore.utils.NetworkUtils;
 import tech.nilore.utils.RenderUtils;
 import tech.nilore.utils.Vector2f;
 import tech.nilore.utils.rotation.RotationManager;
@@ -103,7 +105,7 @@ public class Aura extends Module {
    BooleanValue infSwitch = ValueBuilder.create(this, "Infinity Switch").setDefaultBooleanValue(false).build().getBooleanValue();
    BooleanValue preferBaby = ValueBuilder.create(this, "Prefer Baby").setDefaultBooleanValue(false).build().getBooleanValue();
    BooleanValue moreParticles = ValueBuilder.create(this, "More Particles").setDefaultBooleanValue(false).build().getBooleanValue();
-   BooleanValue keepSprint = ValueBuilder.create(this, "Keep Sprint").setDefaultBooleanValue(true).build().getBooleanValue();
+   BooleanValue keepSprint = ValueBuilder.create(this, "Keep Sprint").setDefaultBooleanValue(false).build().getBooleanValue();
    FloatValue aimRange = ValueBuilder.create(this, "Aim Range")
       .setDefaultFloatValue(5.0F)
       .setFloatStep(0.1F)
@@ -147,23 +149,22 @@ public class Aura extends Module {
       .setMaxFloatValue(10.0F)
       .build()
       .getFloatValue();
-   ModeValue priority = ValueBuilder.create(this, "Priority").setModes("Health", "FoV", "Range").build().getModeValue();
-   ModeValue delayMode = ValueBuilder.create(this, "Delay Mode")
-      .setModes("1.8", "1.9")
+   ModeValue rotationMode = ValueBuilder.create(this, "Rotation Mode")
+      .setModes("Normal", "Legit", "Better", "Smart", "None")
       .setDefaultModeIndex(0)
       .build()
       .getModeValue();
-   BooleanValue disableOnLag = ValueBuilder.create(this, "Disable On Lag").setDefaultBooleanValue(true).build().getBooleanValue();
+   ModeValue priority = ValueBuilder.create(this, "Priority").setModes("Health", "FoV", "Range").build().getModeValue();
    RotationUtils.Data lastRotationData;
    RotationUtils.Data rotationData;
    int attackTimes = 0;
-   float attacks = 0.0F;
+   private long lastAttackMs = 0L;
+   private double currentCps = 8.0;
    private int index;
    private boolean bypassKS = true;
+   private boolean canKeepSprinting = true;
    /** Sprint state the last swing was thrown with (reference: {@code KillAura.lastAttackSprint}). */
    public static boolean lastAttackSprint;
-   private static volatile boolean sprintKeyHoldOff;
-   public static boolean noSprint;
    private double jelloDirection = 1.0;
    private double jelloYPos;
    private double jelloProgress;
@@ -396,7 +397,6 @@ public class Aura extends Module {
       aimingTarget = null;
       targets.clear();
       this.bypassKS = true;
-      sprintKeyHoldOff = false;
       lastAttackSprint = false;
       nurikTextureLoadFailed = false;
    }
@@ -406,7 +406,6 @@ public class Aura extends Module {
       target = null;
       aimingTarget = null;
       this.bypassKS = true;
-      sprintKeyHoldOff = false;
       lastAttackSprint = false;
       super.onDisable();
    }
@@ -421,10 +420,6 @@ public class Aura extends Module {
 
    public float getAimRange() {
       return this.aimRange.getCurrentValue();
-   }
-
-   public boolean isDisableOnLag() {
-      return this.disableOnLag.getCurrentValue();
    }
 
    @EventTarget
@@ -446,26 +441,18 @@ public class Aura extends Module {
          boolean isSwitch = this.switchSize.getCurrentValue() > 1.0F;
          this.setSuffix(this.multi.getCurrentValue() ? "Multi" : (isSwitch ? "Switch" : "Single"));
          this.updateAttackTargets();
-         this.applyKeepSprintNoSprint();
          aimingTarget = this.shouldPreAim();
          this.lastRotationData = this.rotationData;
          this.rotationData = null;
          if (aimingTarget != null) {
-            this.rotationData = RotationUtils.getRotationDataToEntity(aimingTarget);
-            if (this.rotationData.getRotation() != null) {
-               Vector2f target = this.rotationData.getRotation();
-               float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
-               float f = sensitivity * 0.6F + 0.2F;
-               float gcd = f * f * f * 1.2F;
-               rotation = new Vector2f(target.x - target.x % gcd, target.y - target.y % gcd);
-            } else {
-               rotation = null;
-            }
+            this.rotationData = this.computeRotationData(aimingTarget);
+            rotation = this.rotationData.getRotation();
          }
 
          if (targets.isEmpty()) {
             target = null;
             this.bypassKS = true;
+            this.canKeepSprinting = true;
             return;
          }
 
@@ -484,7 +471,7 @@ public class Aura extends Module {
                }
 
                Entity nextTarget = targets.get(this.index);
-               RotationUtils.Data data = RotationUtils.getRotationDataToEntity(nextTarget);
+               RotationUtils.Data data = this.computeRotationData(nextTarget);
                if (data.getDistance() < 3.0) {
                   break;
                }
@@ -496,92 +483,86 @@ public class Aura extends Module {
          }
 
          target = targets.get(this.index);
-         this.attacks = this.attacks + this.aps.getCurrentValue() / 20.0F;
+         this.tickAttack();
       }
    }
 
-   @EventTarget
-   public void onClick(EventClick e) {
-      if (mc.player.getUseItem().isEmpty()
-         && mc.screen == null
-         && Nilore.skipTasks.isEmpty()
-         && (!this.disableOnLag.getCurrentValue() || !NetworkUtils.isServerLag())
-         && !Nilore.getInstance().getModuleManager().getModule(Blink.class).isEnabled()) {
-         if (this.delayMode.isCurrentMode("1.9") && mc.player.getAttackStrengthScale(0.0F) < 0.95F) {
-            return;
-         }
-
-         while (this.attacks >= 1.0F) {
-            if (CpsManager.cancelAttack()) {
-               return;
-            }
-
-            this.doAttack();
-            CpsManager.click();
-            this.attacks--;
-         }
+   private void tickAttack() {
+      if (this.target == null
+         || mc.player.isUsingItem()
+         || Nilore.skipTasks.size() > 0
+         || Nilore.getInstance().getModuleManager().getModule(Blink.class).isEnabled()) {
+         return;
       }
+
+      if (mc.player.getMainHandItem().is(Items.END_CRYSTAL)
+         || mc.player.getOffhandItem().is(Items.END_CRYSTAL)
+         || mc.player.getMainHandItem().is(Items.ENDER_PEARL)) {
+         return;
+      }
+
+      if (!mc.player.hasLineOfSight(this.target)) {
+         return;
+      }
+
+      if (Criticals.isPacketMode()
+         && Velocity.count <= 0
+         && mc.player.getDeltaMovement().y < 0.0
+         && !mc.player.onGround()) {
+         this.stopSprint();
+      }
+
+      if (System.currentTimeMillis() - this.lastAttackMs < (long)(1000.0 / this.currentCps)) {
+         return;
+      }
+
+      this.currentCps = this.nextCps();
+      if (CpsManager.cancelAttack()) {
+         return;
+      }
+
+      if (this.keepSprint.getCurrentValue()
+         && !this.canKeepSprinting
+         && mc.player.isSprinting()
+         && Velocity.count <= 0
+         && !Velocity.activeValue
+         && (!mc.player.onGround() || !mc.options.keyJump.isDown())) {
+         this.stopSprint();
+         return;
+      }
+
+      this.doAttack();
+      CpsManager.click();
+      this.lastAttackMs = System.currentTimeMillis();
    }
 
-   public static boolean consumeSprintKeyHoldOff() {
-      if (!sprintKeyHoldOff) {
-         return false;
-      }
-      sprintKeyHoldOff = false;
-      return true;
-   }
-
-   public static void clearSprintKeyHoldOff() {
-      sprintKeyHoldOff = false;
+   private double nextCps() {
+      double max = (double)this.aps.getCurrentValue();
+      double min = Math.max(1.0, max * 0.8);
+      return min + Math.random() * (max - min);
    }
 
    /** Reference: {@code KillAura.msTimer.reset()} after a Velocity-reduced swing. */
    public static void resetAttackTimer() {
       Module module = Nilore.getInstance().getModuleManager().getModule(Aura.class);
       if (module instanceof Aura aura) {
-         aura.attacks = 0.0F;
+         aura.lastAttackMs = System.currentTimeMillis();
       }
    }
 
    public static boolean keepSprintActive() {
       Module module = Nilore.getInstance().getModuleManager().getModule(Aura.class);
+      if (!(module instanceof Aura aura) || !aura.isEnabled() || !aura.keepSprint.getCurrentValue()) {
+         return false;
+      }
+
+      return InventoryUtils.getEnchantmentLevel(Enchantments.KNOCKBACK, mc.player.getMainHandItem()) <= 0
+         && InventoryUtils.getEnchantmentLevel(Enchantments.KNOCKBACK, mc.player.getOffhandItem()) <= 0;
+   }
+
+   public static boolean keepSprintEnabled() {
+      Module module = Nilore.getInstance().getModuleManager().getModule(Aura.class);
       return module instanceof Aura aura && aura.isEnabled() && aura.keepSprint.getCurrentValue();
-   }
-
-   private void applyKeepSprintNoSprint() {
-      noSprint = false;
-      if (!this.keepSprint.getCurrentValue() || mc.player == null || mc.level == null) {
-         return;
-      }
-
-      if (Velocity.gotKB || Velocity.attack > 0) {
-         return;
-      }
-
-      if (mc.player.onGround() || mc.player.fallDistance <= 0.0F || mc.player.getDeltaMovement().y >= 0.0) {
-         return;
-      }
-
-      if (!this.hasTargetWithin(3.3)) {
-         return;
-      }
-
-      noSprint = true;
-      if (mc.player.isSprinting()) {
-         mc.player.setSprinting(false);
-      }
-
-      mc.options.keySprint.setDown(false);
-   }
-
-   private boolean hasTargetWithin(double range) {
-      for (Entity entity : mc.level.entitiesForRendering()) {
-         if (entity != mc.player && this.isValidTarget(entity) && mc.player.distanceTo(entity) <= (float)range) {
-            return true;
-         }
-      }
-
-      return false;
    }
 
    public Entity shouldPreAim() {
@@ -611,7 +592,7 @@ public class Aura extends Module {
             int attacked = 0;
 
             for (Entity entity : targets) {
-               if (RotationUtils.getDistance(entity, mc.player.getEyePosition(), RotationManager.rotations) < 3.0) {
+               if (RotationUtils.getDistance(entity, mc.player.getEyePosition(), attackRotation()) < 3.0) {
                   this.attackEntity(entity);
                   if (++attacked >= 2) {
                      break;
@@ -626,7 +607,32 @@ public class Aura extends Module {
    }
 
    public void updateAttackTargets() {
+      ModuleManager modules = Nilore.getInstance().getModuleManager();
+      if (modules.getModule(Scaffold.class).isEnabled()) {
+         targets.clear();
+         return;
+      }
+
       targets = this.getTargets();
+   }
+
+   private RotationUtils.Data computeRotationData(Entity target) {
+      return RotationUtils.getRotationDataToEntity(
+         target,
+         this.rotationMode.getCurrentMode(),
+         false,
+         (double)this.aimRange.getCurrentValue(),
+         true,
+         true
+      );
+   }
+
+   private static Vector2f attackRotation() {
+      if (rotation != null) {
+         return rotation;
+      }
+
+      return RotationManager.rotations != null ? RotationManager.rotations : new Vector2f(mc.player.getYRot(), mc.player.getXRot());
    }
 
    public boolean isValidTarget(Entity entity) {
@@ -684,31 +690,40 @@ public class Aura extends Module {
       }
    }
 
+   private void stopSprint() {
+      mc.player.setSprinting(false);
+      mc.options.keySprint.setDown(false);
+   }
+
    public void attackEntity(Entity entity) {
       this.attackTimes++;
-      float currentYaw = mc.player.getYRot();
-      float currentPitch = mc.player.getXRot();
-      boolean sprinting = mc.player.isSprinting();
-      mc.player.setYRot(RotationManager.rotations.x);
-      mc.player.setXRot(RotationManager.rotations.y);
-      if (entity instanceof Player && !AntiBots.isBot(entity)) {
-         KillSay.attackedPlayers.add(entity.getName().getString());
-      }
+      this.canKeepSprinting = false;
+      if (AttackTracker.INSTANCE.getHeight() < 20) {
+         float currentYaw = mc.player.getYRot();
+         float currentPitch = mc.player.getXRot();
+         boolean sprinting = mc.player.isSprinting();
+         Vector2f applied = attackRotation();
+         mc.player.setYRot(applied.x);
+         mc.player.setXRot(applied.y);
+         if (entity instanceof Player && !AntiBots.isBot(entity)) {
+            KillSay.attackedPlayers.add(entity.getName().getString());
+         }
 
-      mc.gameMode.attack(mc.player, entity);
-      mc.player.swing(InteractionHand.MAIN_HAND);
-      if (this.moreParticles.getCurrentValue()) {
-         mc.player.magicCrit(entity);
-         mc.player.crit(entity);
-      }
+         mc.gameMode.attack(mc.player, entity);
+         mc.player.swing(InteractionHand.MAIN_HAND);
+         AttackTracker.INSTANCE.performAction();
+         if (this.moreParticles.getCurrentValue()) {
+            mc.player.magicCrit(entity);
+            mc.player.crit(entity);
+         }
 
-      mc.player.setYRot(currentYaw);
-      mc.player.setXRot(currentPitch);
-      // Reference: KillAura.attack() clears the bypass flag after a swing, so the next swing has
-      // to go through the sprint gate again; the sprint state is kept for Velocity/Criticals.
-      this.bypassKS = false;
-      lastAttackSprint = sprinting;
-      sprintKeyHoldOff = false;
+         mc.player.setYRot(currentYaw);
+         mc.player.setXRot(currentPitch);
+         // Reference: KillAura.attack() clears the bypass flag after a swing, so the next swing has
+         // to go through the sprint gate again; the sprint state is kept for Velocity/Criticals.
+         this.bypassKS = false;
+         lastAttackSprint = sprinting;
+      }
    }
 
    private List<Entity> getTargets() {
@@ -720,7 +735,7 @@ public class Aura extends Module {
          possibleTargets.sort(Comparator.comparingDouble(o -> (double)o.distanceTo(mc.player)));
       } else if (this.priority.isCurrentMode("FoV")) {
          possibleTargets.sort(
-            Comparator.comparingDouble(o -> (double)RotationUtils.getDistanceBetweenAngles(RotationManager.rotations.x, RotationUtils.getRotations(o).x))
+            Comparator.comparingDouble(o -> (double)RotationUtils.getDistanceBetweenAngles(attackRotation().x, RotationUtils.getRotations(o).x))
          );
       } else if (this.priority.isCurrentMode("Health")) {
          possibleTargets.sort(Comparator.comparingDouble(o -> o instanceof LivingEntity living ? (double)living.getHealth() : 0.0));

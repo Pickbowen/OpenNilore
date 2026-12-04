@@ -55,10 +55,16 @@ public final class MaskTarget {
    }
 
    public void paintMask(PoseStack stack, EventType type) {
+      this.paintMask(stack, type, true);
+   }
+
+   public void paintMask(PoseStack stack, EventType type, boolean clear) {
       RenderSystem.assertOnRenderThread();
       CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
-      encoder.clearColorTexture(this.color, 0);
-      GL.invalidateRenderCommandEncoderCache();
+      if (clear) {
+         encoder.clearColorTexture(this.color, 0);
+         GL.invalidateRenderCommandEncoderCache();
+      }
 
       GpuTextureView previousColor = RenderSystem.outputColorTextureOverride;
       GpuTextureView previousDepth = RenderSystem.outputDepthTextureOverride;

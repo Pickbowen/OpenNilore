@@ -49,8 +49,8 @@ public class AttackCrystal extends Module {
                PacketUtils.sendSequencedPacket(id -> new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, id, mc.player.getYRot(), mc.player.getXRot()));
                float currentYaw = mc.player.getYRot();
                float currentPitch = mc.player.getXRot();
-               mc.player.setYRot(RotationManager.rotations.x);
-               mc.player.setXRot(RotationManager.rotations.y);
+               mc.player.setYRot(rotations.getX());
+               mc.player.setXRot(rotations.getY());
                mc.getConnection().send(ServerboundInteractPacket.createAttackPacket(pTarget, false));
                mc.player.swing(InteractionHand.MAIN_HAND);
                mc.player.setYRot(currentYaw);

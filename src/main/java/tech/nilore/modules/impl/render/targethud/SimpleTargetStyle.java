@@ -26,6 +26,9 @@ public class SimpleTargetStyle extends TargetStyle {
    private int lastHurtTime;
    private boolean visible = false;
    private long lastActiveTime = 0L;
+   private long showTime = 0L;
+   private boolean slideStarted = false;
+   private boolean contentStarted = false;
 
    public SimpleTargetStyle() {
       super("Simple");
@@ -36,6 +39,19 @@ public class SimpleTargetStyle extends TargetStyle {
       this.slideAnim.setCurrentValue(5.0);
       this.contentAnim = new SmoothTimer();
       this.contentAnim.setCurrentValue(0.0);
+   }
+
+   private void startEnter() {
+      this.fadeAnim.animate(1.0, 0.35, Easings.EASE_OUT_POW3);
+      this.slideAnim.setCurrentValue(5.0);
+      this.slideAnim.setStartTime(0L);
+      this.contentAnim.setCurrentValue(0.0);
+      this.contentAnim.setStartTime(0L);
+      this.scaleAnim.setCurrentValue(1.0);
+      this.scaleAnim.animate(1.0, 0.0);
+      this.showTime = System.currentTimeMillis();
+      this.slideStarted = false;
+      this.contentStarted = false;
    }
 
    @Override
@@ -55,34 +71,25 @@ public class SimpleTargetStyle extends TargetStyle {
       if (shouldShow != this.visible || (shouldShow && this.fadeAnim.getValueF() <= 0.01F)) {
          this.visible = shouldShow;
          if (this.visible) {
-            this.fadeAnim.animate(1.0, 0.35, Easings.EASE_OUT_POW3);
-            this.slideAnim.setCurrentValue(5.0);
-            this.slideAnim.setStartTime(0L);
-            this.contentAnim.setCurrentValue(0.0);
-            this.contentAnim.setStartTime(0L);
-            this.scaleAnim.setCurrentValue(1.0);
-            this.scaleAnim.animate(1.0, 0.0);
+            this.startEnter();
          } else {
             this.fadeAnim.animate(0.0, 0.15, Easings.EASE_IN_POW3);
             this.slideAnim.animate(5.0, 0.15, Easings.EASE_IN_POW3);
             this.contentAnim.animate(0.0, 0.15, Easings.EASE_IN_POW3);
          }
       } else if (targetChanged && this.visible) {
-         this.fadeAnim.animate(1.0, 0.35, Easings.EASE_OUT_POW3);
-         this.slideAnim.setCurrentValue(5.0);
-         this.slideAnim.setStartTime(0L);
-         this.contentAnim.setCurrentValue(0.0);
-         this.contentAnim.setStartTime(0L);
-         this.scaleAnim.setCurrentValue(1.0);
-         this.scaleAnim.animate(1.0, 0.0);
+         this.startEnter();
       }
 
       this.fadeAnim.tick();
-      if (this.fadeAnim.isAnimating() && this.visible) {
-         if (this.fadeAnim.getProgress() >= 0.08 && this.slideAnim.getStartTime() == 0L) {
+      if (this.visible) {
+         if (!this.slideStarted && now - this.showTime >= 80L) {
+            this.slideStarted = true;
             this.slideAnim.animate(0.0, 0.3, Easings.EASE_OUT_POW3);
          }
-         if (this.fadeAnim.getProgress() >= 0.15 && this.contentAnim.getStartTime() == 0L) {
+
+         if (!this.contentStarted && now - this.showTime >= 150L) {
+            this.contentStarted = true;
             this.contentAnim.animate(1.0, 0.4, Easings.EASE_OUT_POW3);
          }
       }

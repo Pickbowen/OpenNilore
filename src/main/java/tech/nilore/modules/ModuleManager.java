@@ -122,7 +122,6 @@ public class ModuleManager {
          new Blink(),
          new Spammer(),
          new Helper(),
-         new NoSlow(),
          new NoFall(),
          new TargetHud(),
          new Watermark()

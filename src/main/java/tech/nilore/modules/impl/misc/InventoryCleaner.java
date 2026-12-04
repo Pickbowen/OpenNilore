@@ -5,13 +5,11 @@ import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventMotion;
 import tech.nilore.events.impl.EventPacket;
-import tech.nilore.events.impl.EventSprint;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.modules.impl.move.Scaffold;
-import tech.nilore.modules.impl.move.Sprint;
 import tech.nilore.ui.ClickGUI;
 import tech.nilore.ui.notification.Notification;
 import tech.nilore.ui.notification.NotificationLevel;
@@ -23,7 +21,6 @@ import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.BooleanValue;
 import tech.nilore.values.impl.FloatValue;
 import tech.nilore.values.impl.ModeValue;
-import com.mojang.blaze3d.platform.InputConstants;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -57,9 +54,6 @@ import org.apache.commons.lang3.tuple.Pair;
 )
 public class InventoryCleaner extends Module {
    private static final TimeHelper timer = new TimeHelper();
-   private int sprintStopCooldown = 0;
-   private boolean sprintSuppressed = false;
-   private boolean lastSprintState = false;
    private int actionCooldown = 999;
    private final FloatValue delay = ValueBuilder.create(this, "Delay (ms)")
       .setDefaultFloatValue(110.0F)
@@ -380,67 +374,6 @@ public class InventoryCleaner extends Module {
       return true;
    }
 
-   @EventTarget
-   public void onSprint(EventSprint event) {
-      if (this.inventoryOnly.getCurrentValue() || mc.player == null) {
-         return;
-      }
-
-      boolean nowSprinting = mc.player.isSprinting();
-      if (this.lastSprintState && !nowSprinting) {
-         this.sprintStopCooldown = Math.max(this.sprintStopCooldown, 2);
-      }
-
-      this.lastSprintState = nowSprinting;
-      if (this.isPerformingSilentAction()) {
-         this.suppressSprintForInventory();
-         this.sprintSuppressed = true;
-      } else if (this.sprintSuppressed) {
-         this.sprintSuppressed = false;
-         this.restoreSprintState();
-      }
-   }
-
-   private void restoreSprintState() {
-      if (mc.player == null) {
-         return;
-      }
-
-      boolean physicallyDown = InputConstants.isKeyDown(mc.getWindow(), mc.options.keySprint.getKey().getValue());
-      boolean autoSprint = Nilore.getInstance().getModuleManager().getModule(Sprint.class).isEnabled();
-      mc.options.keySprint.setDown(physicallyDown || autoSprint);
-      if (physicallyDown || autoSprint) {
-         mc.player.setSprinting(true);
-      }
-   }
-
-   @Override
-   public void onDisable() {
-      if (this.sprintSuppressed) {
-         this.sprintSuppressed = false;
-         this.restoreSprintState();
-      }
-   }
-
-   public void suppressSprintForInventory() {
-      if (mc.player == null) {
-         return;
-      }
-
-      mc.options.keySprint.setDown(false);
-      if (mc.player.isSprinting()) {
-         mc.player.setSprinting(false);
-         this.sprintStopCooldown = Math.max(this.sprintStopCooldown, 2);
-      }
-   }
-
-   public boolean isPerformingSilentAction() {
-      return this.isEnabled()
-         && !this.inventoryOnly.getCurrentValue()
-         && !this.shouldPauseForAction()
-         && (this.hasPendingActions() || this.sprintStopCooldown > 0 || this.inventoryOpen);
-   }
-
    public boolean shouldPauseForAction() {
       if (mc.player == null) {
          return true;
@@ -469,284 +402,11 @@ public class InventoryCleaner extends Module {
       return this.inventoryOnly.getCurrentValue() && !(mc.screen instanceof InventoryScreen);
    }
 
-   public boolean hasPendingActions() {
-      if (mc.player == null || mc.level == null) {
-         return false;
-      }
-
-      if (this.actionCooldown < 5) {
-         return true;
-      }
-
-      if (this.autoArmor.getCurrentValue()) {
-         for (int i = 0; i < ARMOR_SLOTS.length; i++) {
-            ItemStack equipped = mc.player.getItemBySlot(ARMOR_SLOTS[i]);
-            if (InventoryUtils.isArmor(equipped)
-               && !equipped.isEmpty()
-               && InventoryUtils.getBestArmorScore(InventoryUtils.getEquipmentSlot(equipped)) > InventoryUtils.getProtection(equipped)) {
-               return true;
-            }
-         }
-
-         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
-            ItemStack candidate = mc.player.getInventory().getItem(i);
-            if (!candidate.isEmpty() && InventoryUtils.isArmor(candidate)) {
-               EquipmentSlot slot = InventoryUtils.getEquipmentSlot(candidate);
-               float score = InventoryUtils.getProtection(candidate);
-               if (InventoryUtils.getBestArmorScore(slot) == score && InventoryUtils.getCurrentArmorScore(slot) < score) {
-                  return true;
-               }
-            }
-         }
-      }
-
-      if (this.clickOffHand) {
-         return true;
-      }
-
-      if (this.offhandItems.isCurrentMode("Golden Apple")) {
-         ItemStack offHand = mc.player.getItemBySlot(EquipmentSlot.OFFHAND);
-         int slot = InventoryUtils.getItemSlot(Items.GOLDEN_APPLE);
-         if (slot != -1) {
-            if (offHand.getItem() == Items.GOLDEN_APPLE) {
-               ItemStack goldenApple = mc.player.getInventory().getItem(slot);
-               if (offHand.getCount() + goldenApple.getCount() <= 64) {
-                  return true;
-               }
-            } else {
-               return true;
-            }
-         }
-      } else if (this.offhandItems.isCurrentMode("Projectile")) {
-         ItemStack offHand = mc.player.getItemBySlot(EquipmentSlot.OFFHAND);
-         ItemStack bestProjectile = InventoryUtils.getBestProjectile();
-         if (bestProjectile != null && InventoryUtils.getItemStackSlot(bestProjectile) != -1) {
-            if (offHand.getItem() != Items.EGG && offHand.getItem() != Items.SNOWBALL) {
-               return true;
-            }
-
-            if (offHand.getCount() < bestProjectile.getCount()) {
-               return true;
-            }
-         }
-      } else if (this.offhandItems.isCurrentMode("Fishing Rod")) {
-         ItemStack offHand = mc.player.getItemBySlot(EquipmentSlot.OFFHAND);
-         if (InventoryUtils.getItemSlot(Items.FISHING_ROD) != -1 && offHand.getItem() != Items.FISHING_ROD) {
-            return true;
-         }
-      } else if (this.offhandItems.isCurrentMode("Block")) {
-         ItemStack offHand = mc.player.getItemBySlot(EquipmentSlot.OFFHAND);
-         ItemStack bestBlock = InventoryUtils.getBestBlock();
-         if (bestBlock != null && InventoryUtils.getItemStackSlot(bestBlock) != -1) {
-            if (!Scaffold.isValidStack(offHand) || offHand.getCount() < bestBlock.getCount()) {
-               return true;
-            }
-         }
-      }
-
-      if (this.switchGoldenApple.getCurrentValue()
-         && !this.offhandItems.isCurrentMode("Golden Apple")
-         && this.needsItemSwap((int)(this.goldenAppleSlot.getCurrentValue() - 1.0F), Items.GOLDEN_APPLE)) {
-         return true;
-      }
-
-      if (this.switchBlock.getCurrentValue()) {
-         int blockSlot = (int)(this.blockSlot.getCurrentValue() - 1.0F);
-         ItemStack currentBlock = mc.player.getInventory().getItem(blockSlot);
-         ItemStack bestBlock = InventoryUtils.getBestBlock();
-         if (bestBlock != null
-            && (bestBlock.getCount() > currentBlock.getCount() || !Scaffold.isValidStack(currentBlock))
-            && !this.offhandItems.isCurrentMode("Block")
-            && InventoryUtils.isItemValid(currentBlock)
-            && InventoryUtils.getItemStackSlot(bestBlock) != -1) {
-            return true;
-         }
-
-         if ((float)InventoryUtils.getBlockCountInInventory() > this.maxBlockSize.getCurrentValue()) {
-            ItemStack worstBlock = InventoryUtils.getWorstBlock();
-            if (InventoryUtils.isItemValid(worstBlock) && InventoryUtils.getItemStackSlot(worstBlock) != -1) {
-               return true;
-            }
-         }
-      }
-
-      if (this.switchSword.getCurrentValue()) {
-         int slot = (int)(this.swordSlot.getCurrentValue() - 1.0F);
-         ItemStack currentSword = mc.player.getInventory().getItem(slot);
-         ItemStack bestSword = InventoryUtils.getBestSword();
-         ItemStack bestShapeAxe = InventoryUtils.getBestShapeAxe();
-         if (InventoryUtils.getAxeDamage(bestShapeAxe) > InventoryUtils.getSwordDamage(bestSword)) {
-            bestSword = bestShapeAxe;
-         }
-
-         if (bestSword != null && InventoryUtils.isItemValid(currentSword) && InventoryUtils.getItemStackSlot(bestSword) != -1) {
-            float currentDamage = InventoryUtils.isSword(currentSword)
-               ? InventoryUtils.getSwordDamage(currentSword)
-               : InventoryUtils.getAxeDamage(currentSword);
-            float bestDamage = InventoryUtils.isSword(bestSword)
-               ? InventoryUtils.getSwordDamage(bestSword)
-               : InventoryUtils.getAxeDamage(bestSword);
-            if (bestDamage > currentDamage) {
-               return true;
-            }
-         }
-      }
-
-      if (this.switchPickaxe.getCurrentValue()) {
-         int slot = (int)(this.pickaxeSlot.getCurrentValue() - 1.0F);
-         ItemStack bestPickaxe = InventoryUtils.getBestPickaxe();
-         ItemStack currentPickaxe = mc.player.getInventory().getItem(slot);
-         if (bestPickaxe != null
-            && InventoryUtils.isPickaxe(bestPickaxe)
-            && InventoryUtils.isItemValid(currentPickaxe)
-            && InventoryUtils.getItemStackSlot(bestPickaxe) != -1
-            && (InventoryUtils.getToolScore(bestPickaxe) > InventoryUtils.getToolScore(currentPickaxe)
-               || !InventoryUtils.isPickaxe(currentPickaxe))) {
-            return true;
-         }
-      }
-
-      if (this.switchAxe.getCurrentValue()) {
-         int slot = (int)(this.axeSlot.getCurrentValue() - 1.0F);
-         ItemStack bestAxe = InventoryUtils.getBestAxe();
-         ItemStack currentAxe = mc.player.getInventory().getItem(slot);
-         if (bestAxe != null
-            && InventoryUtils.isAxe(bestAxe)
-            && InventoryUtils.isItemValid(currentAxe)
-            && InventoryUtils.getItemStackSlot(bestAxe) != -1
-            && (InventoryUtils.getToolScore(bestAxe) > InventoryUtils.getToolScore(currentAxe) || !InventoryUtils.isAxe(currentAxe))) {
-            return true;
-         }
-      }
-
-      if (this.switchRod.getCurrentValue() && !this.offhandItems.isCurrentMode("Fishing Rod")) {
-         int slot = (int)(this.rodSlot.getCurrentValue() - 1.0F);
-         ItemStack bestRod = InventoryUtils.getFishingRod();
-         ItemStack currentRod = mc.player.getInventory().getItem(slot);
-         if (bestRod != null
-            && InventoryUtils.isItemValid(currentRod)
-            && !(currentRod.getItem() instanceof FishingRodItem)
-            && InventoryUtils.getItemStackSlot(bestRod) != -1) {
-            return true;
-         }
-      }
-
-      if (this.switchBow.getCurrentValue()) {
-         int slot = (int)(this.bowSlot.getCurrentValue() - 1.0F);
-         ItemStack currentBow = mc.player.getInventory().getItem(slot);
-         ItemStack bestBow;
-         float bestBowScore;
-         float currentBowScore;
-         if (this.preferBow.isCurrentMode("Crossbow")) {
-            bestBow = InventoryUtils.getBestCrossbow();
-            bestBowScore = InventoryUtils.getCrossbowScore(bestBow);
-            currentBowScore = InventoryUtils.getCrossbowScore(currentBow);
-         } else if (this.preferBow.isCurrentMode("Power Bow")) {
-            bestBow = InventoryUtils.getBestPowerBow();
-            bestBowScore = InventoryUtils.getPowerBowScore(bestBow);
-            currentBowScore = InventoryUtils.getPowerBowScore(currentBow);
-         } else {
-            bestBow = InventoryUtils.getBestPunchBow();
-            bestBowScore = InventoryUtils.getPunchBowScore(bestBow);
-            currentBowScore = InventoryUtils.getPunchBowScore(currentBow);
-         }
-
-         if (bestBow == null) {
-            bestBow = InventoryUtils.getBestCrossbow();
-            bestBowScore = InventoryUtils.getCrossbowScore(bestBow);
-            currentBowScore = InventoryUtils.getCrossbowScore(currentBow);
-         }
-
-         if (bestBow == null) {
-            bestBow = InventoryUtils.getBestPowerBow();
-            bestBowScore = InventoryUtils.getPowerBowScore(bestBow);
-            currentBowScore = InventoryUtils.getPowerBowScore(currentBow);
-         }
-
-         if (bestBow == null) {
-            bestBow = InventoryUtils.getBestPunchBow();
-            bestBowScore = InventoryUtils.getPunchBowScore(bestBow);
-            currentBowScore = InventoryUtils.getPunchBowScore(currentBow);
-         }
-
-         if (bestBow != null
-            && bestBowScore > currentBowScore
-            && InventoryUtils.isItemValid(currentBow)
-            && InventoryUtils.getItemStackSlot(bestBow) != -1) {
-            return true;
-         }
-
-         if ((float)InventoryUtils.getItemCount(Items.ARROW) > this.maxArrowSize.getCurrentValue()) {
-            ItemStack worstArrow = InventoryUtils.getWorstArrow();
-            if (InventoryUtils.isItemValid(worstArrow) && InventoryUtils.getItemStackSlot(worstArrow) != -1) {
-               return true;
-            }
-         }
-      }
-
-      if (this.switchEnderPearl.getCurrentValue() && this.needsItemSwap((int)(this.enderPearlSlot.getCurrentValue() - 1.0F), Items.ENDER_PEARL)) {
-         return true;
-      }
-
-      if (this.switchWaterBucket.getCurrentValue() && this.needsItemSwap((int)(this.waterBucketSlot.getCurrentValue() - 1.0F), Items.WATER_BUCKET)) {
-         return true;
-      }
-
-      if (this.switchFireball.getCurrentValue() && this.needsItemSwap((int)(this.fireballSlot.getCurrentValue() - 1.0F), Items.FIRE_CHARGE)) {
-         return true;
-      }
-
-      if (this.keepProjectile.getCurrentValue()) {
-         if ((float)(InventoryUtils.getItemCount(Items.EGG) + InventoryUtils.getItemCount(Items.SNOWBALL)) > this.maxProjectileSize.getCurrentValue()) {
-            ItemStack worstProjectile = InventoryUtils.getWorstProjectile();
-            if (InventoryUtils.isItemValid(worstProjectile) && InventoryUtils.getItemStackSlot(worstProjectile) != -1) {
-               return true;
-            }
-         }
-
-         if (this.switchProjectile.getCurrentValue() && !this.offhandItems.isCurrentMode("Projectile")) {
-            int slot = (int)(this.projectileSlot.getCurrentValue() - 1.0F);
-            if (InventoryUtils.getItemCount(Items.EGG) > 0) {
-               if (this.needsItemSwap(slot, Items.EGG)) {
-                  return true;
-               }
-            } else if (InventoryUtils.getItemCount(Items.SNOWBALL) > 0 && this.needsItemSwap(slot, Items.SNOWBALL)) {
-               return true;
-            }
-         }
-      }
-
-      if (this.throwItems.getCurrentValue()) {
-         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
-            ItemStack stack = mc.player.getInventory().getItem(i);
-            if (!stack.isEmpty()
-               && !this.isItemUseful(stack)
-               && InventoryUtils.isItemValid(stack)
-               && InventoryUtils.getItemStackSlot(stack) != -1) {
-               return true;
-            }
-         }
-      }
-
-      return false;
-   }
-
-   private boolean needsItemSwap(int targetSlot, Item item) {
-      ItemStack current = mc.player.getInventory().getItem(targetSlot);
-      if (!InventoryUtils.isItemValid(current)) {
-         return false;
-      }
-
-      int source = InventoryUtils.getItemSlot(item);
-      if (source == -1) {
-         return false;
-      }
-
-      ItemStack sourceStack = mc.player.getInventory().getItem(source);
-      return current.getItem() != item || current.getCount() < sourceStack.getCount();
-   }
-
    private void click(int slotId, int button, ClickType clickType) {
+      if (!this.inventoryOnly.getCurrentValue() && mc.player.isSprinting()) {
+         return;
+      }
+
       mc.gameMode.handleInventoryMouseClick(mc.player.inventoryMenu.containerId, slotId, button, clickType, mc.player);
    }
 
@@ -810,19 +470,8 @@ public class InventoryCleaner extends Module {
             return;
          }
 
-         if (!this.inventoryOnly.getCurrentValue()) {
-            if (mc.player.isSprinting()) {
-               if (this.hasPendingActions()) {
-                  this.suppressSprintForInventory();
-               }
-
-               return;
-            }
-
-            if (this.sprintStopCooldown > 0) {
-               this.sprintStopCooldown--;
-               return;
-            }
+         if (!this.inventoryOnly.getCurrentValue() && mc.player.isSprinting()) {
+            return;
          }
 
          if (this.autoArmor.getCurrentValue()) {

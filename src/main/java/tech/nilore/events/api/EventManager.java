@@ -5,7 +5,7 @@ import tech.nilore.events.api.events.EventStoppable;
 import tech.nilore.events.api.types.Priority;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -16,7 +16,7 @@ import org.apache.logging.log4j.Logger;
 
 public final class EventManager {
    private static final Logger log = LogManager.getLogger(EventManager.class);
-   private final Map<Class<? extends Event>, List<EventManager.MethodData>> REGISTRY_MAP = new HashMap<>();
+   private final Map<Class<? extends Event>, List<EventManager.MethodData>> REGISTRY_MAP = new ConcurrentHashMap<>();
 
    public void register(Object object) {
       for (Method method : object.getClass().getDeclaredMethods()) {

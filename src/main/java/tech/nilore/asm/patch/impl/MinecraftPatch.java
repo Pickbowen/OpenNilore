@@ -12,7 +12,9 @@ import tech.nilore.asm.patch.annotation.At;
 import tech.nilore.asm.patch.annotation.Inject;
 import tech.nilore.asm.patch.annotation.Patch;
 import tech.nilore.asm.patch.annotation.Slice;
+import tech.nilore.asm.patch.annotation.WrapInvoke;
 import tech.nilore.asm.patch.runtime.CallbackInfo;
+import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventClick;
 import tech.nilore.events.impl.EventRunTicks;
@@ -49,8 +51,21 @@ public final class MinecraftPatch {
         if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
             return;
         }
-        ServerPacketManager.onTick();
+        ServerPacketManager.performActionAlt();
         Nilore.getInstance().getEventManager().call(new EventRunTicks(EventType.PRE));
+    }
+
+    @Inject(
+            method = "tick",
+            desc = "()V",
+            at = @At(
+                    value = At.Type.BEFORE_INVOKE,
+                    method = "net/minecraft/client/Minecraft/handleKeybinds",
+                    desc = "()V"
+            )
+    )
+    public static void onBeforeHandleKeybinds(Minecraft minecraft, CallbackInfo callbackInfo) {
+        ServerPacketManager.performActionEx();
     }
 
     @Inject(method = "tick", desc = "()V", at = @At(At.Type.TAIL))
@@ -58,7 +73,6 @@ public final class MinecraftPatch {
         if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
             return;
         }
-        ServerPacketManager.postTick();
         Nilore.getInstance().getEventManager().call(new EventRunTicks(EventType.POST));
     }
 
@@ -96,6 +110,20 @@ public final class MinecraftPatch {
         if (event.isCancelled()) {
             callbackInfo.cancel();
         }
+    }
+
+    /**
+     * The keybind pass is moved into {@code LocalPlayer.tick}, right before the player's own tick, so
+     * attack and use packets are produced after the aura rotation for the tick is final. The call in
+     * {@code Minecraft.tick} is skipped and {@link LocalPlayerPatch#onUpdate} runs it instead.
+     */
+    @WrapInvoke(
+            method = "tick",
+            desc = "()V",
+            target = "net/minecraft/client/Minecraft/handleKeybinds",
+            targetDesc = "()V"
+    )
+    public static void onHandleKeybindsCall(Minecraft minecraft, Invocation<Minecraft, Void> invocation) throws Exception {
     }
 
     @Inject(

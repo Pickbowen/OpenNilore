@@ -23,6 +23,9 @@ import tech.nilore.modules.impl.move.AutoMLG;
 import tech.nilore.modules.impl.move.Scaffold;
 import tech.nilore.utils.MoveUtils;
 import tech.nilore.utils.Vector2f;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.PosRot;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
@@ -34,9 +37,38 @@ public class RotationManager {
    public static Vector2f animationRotation;
    public static Vector2f lastAnimationRotation;
    public static boolean active = false;
+   public static final List<RotationRequest> rotationRequests = new ArrayList<>();
+   private static final int PRIORITY_AUTO_MLG = 6;
+   private static final int PRIORITY_SCAFFOLD = 5;
+   private static final int PRIORITY_AURA = 1;
+   private static final int PRIORITY_AUX = 0;
+   private static final int PRIORITY_CRYSTAL = -1335;
 
    public static void setRotations(Vector2f rotations) {
       RotationManager.rotations = rotations;
+   }
+
+   public static void requestRotation(Vector2f rotation, int priority) {
+      rotationRequests.add(new RotationRequest(rotation, priority));
+   }
+
+   private static boolean moveFixActive() {
+      return active && rotations != null;
+   }
+
+   private static Vector2f computeRotation(List<RotationRequest> requests) {
+      int max = requests.stream().mapToInt(RotationRequest::priority).max().orElse(Integer.MIN_VALUE);
+      List<RotationRequest> top = requests.stream().filter(request -> request.priority == max).toList();
+      if (top.isEmpty()) {
+         return null;
+      }
+
+      return top.size() > 1
+         ? top.get(ThreadLocalRandom.current().nextInt(top.size())).rotation
+         : top.get(0).rotation;
+   }
+
+   public record RotationRequest(Vector2f rotation, int priority) {
    }
 
    @EventTarget
@@ -47,30 +79,51 @@ public class RotationManager {
 
    @EventTarget(4)
    public void updateGlobalYaw(EventRunTicks e) {
-      if (e.getType() == EventType.PRE && mc.player != null) {
-         Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
-         Scaffold scaffold = (Scaffold)Nilore.getInstance().getModuleManager().getModule(Scaffold.class);
-         AttackCrystal attackCrystal = (AttackCrystal)Nilore.getInstance().getModuleManager().getModule(AttackCrystal.class);
-         AutoMLG autoMLG = (AutoMLG)Nilore.getInstance().getModuleManager().getModule(AutoMLG.class);
-         AutoThrow autoThrow = (AutoThrow)Nilore.getInstance().getModuleManager().getModule(AutoThrow.class);
-         Helper helper = (Helper)Nilore.getInstance().getModuleManager().getModule(Helper.class);
-         active = true;
-         if (autoMLG.isEnabled() && autoMLG.rots != null) {
-            setRotations(new Vector2f(autoMLG.rots.x, autoMLG.rots.y));
-         } else if (attackCrystal.isEnabled() && AttackCrystal.rotations != null) {
-            setRotations(new Vector2f(AttackCrystal.rotations.x, AttackCrystal.rotations.y));
-         } else if (scaffold.isEnabled() && scaffold.rots != null) {
-            setRotations(new Vector2f(scaffold.rots.x, scaffold.rots.y));
-         } else if (helper.isEnabled() && helper.rotation != null) {
-            setRotations(new Vector2f(helper.rotation.x, helper.rotation.y));
-         } else if (autoThrow.isEnabled() && autoThrow.rotation != null) {
-            setRotations(new Vector2f(autoThrow.rotation.getX(), autoThrow.rotation.getY()));
-         } else if (aura.isEnabled() && Aura.target != null && Aura.rotation != null) {
-            setRotations(new Vector2f(Aura.rotation.x, Aura.rotation.y));
-         } else {
-            active = false;
-         }
+      if (e.getType() != EventType.PRE || mc.player == null) {
+         return;
       }
+
+      List<RotationRequest> requests = new ArrayList<>(rotationRequests);
+      rotationRequests.clear();
+
+      AutoMLG autoMLG = (AutoMLG)Nilore.getInstance().getModuleManager().getModule(AutoMLG.class);
+      if (autoMLG.isEnabled() && autoMLG.rots != null) {
+         requests.add(new RotationRequest(new Vector2f(autoMLG.rots.x, autoMLG.rots.y), PRIORITY_AUTO_MLG));
+      }
+
+      AttackCrystal attackCrystal = (AttackCrystal)Nilore.getInstance().getModuleManager().getModule(AttackCrystal.class);
+      if (attackCrystal.isEnabled() && AttackCrystal.rotations != null) {
+         requests.add(new RotationRequest(new Vector2f(AttackCrystal.rotations.x, AttackCrystal.rotations.y), PRIORITY_CRYSTAL));
+      }
+
+      Scaffold scaffold = (Scaffold)Nilore.getInstance().getModuleManager().getModule(Scaffold.class);
+      if (scaffold.isEnabled() && scaffold.rots != null) {
+         requests.add(new RotationRequest(new Vector2f(scaffold.rots.x, scaffold.rots.y), PRIORITY_SCAFFOLD));
+      }
+
+      Helper helper = (Helper)Nilore.getInstance().getModuleManager().getModule(Helper.class);
+      if (helper.isEnabled() && helper.rotation != null) {
+         requests.add(new RotationRequest(new Vector2f(helper.rotation.x, helper.rotation.y), PRIORITY_AUX));
+      }
+
+      AutoThrow autoThrow = (AutoThrow)Nilore.getInstance().getModuleManager().getModule(AutoThrow.class);
+      if (autoThrow.isEnabled() && autoThrow.rotation != null) {
+         requests.add(new RotationRequest(new Vector2f(autoThrow.rotation.getX(), autoThrow.rotation.getY()), PRIORITY_AUX));
+      }
+
+      Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
+      if (aura.isEnabled() && Aura.target != null && Aura.rotation != null) {
+         requests.add(new RotationRequest(new Vector2f(Aura.rotation.x, Aura.rotation.y), PRIORITY_AURA));
+      }
+
+      Vector2f chosen = computeRotation(requests);
+      if (chosen == null) {
+         active = false;
+         return;
+      }
+
+      active = true;
+      setRotations(chosen);
    }
 
    @EventTarget
@@ -121,7 +174,7 @@ public class RotationManager {
 
    @EventTarget
    public void onMove(EventMoveInput event) {
-      if (active && rotations != null) {
+      if (moveFixActive()) {
          float yaw = rotations.x;
          MoveUtils.fixMovement(event, yaw);
       }
@@ -145,14 +198,14 @@ public class RotationManager {
 
    @EventTarget
    public void onStrafe(EventStrafe event) {
-      if (active && rotations != null) {
+      if (moveFixActive()) {
          event.setYaw(rotations.x);
       }
    }
 
    @EventTarget
    public void onJump(EventJump event) {
-      if (active && rotations != null) {
+      if (moveFixActive()) {
          event.setYaw(rotations.x);
       }
    }

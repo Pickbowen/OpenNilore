@@ -2,6 +2,7 @@ package tech.nilore.asm.patch.impl;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import tech.nilore.Nilore;
@@ -16,6 +17,7 @@ import tech.nilore.events.impl.EventRayTrace;
 import tech.nilore.events.impl.EventStrafe;
 import tech.nilore.events.impl.EventStuckInBlock;
 import tech.nilore.utils.BlinkingPlayer;
+import tech.nilore.utils.movement.MovementFreezeManager;
 
 /**
  * Entity level hooks, formerly {@code tech.mixin.MixinEntity}.
@@ -83,6 +85,17 @@ public final class EntityPatch {
     @Inject(method = "push", desc = "(Lnet/minecraft/world/entity/Entity;)V", at = @At(At.Type.HEAD))
     public static void onPush(Entity entity, Entity other, CallbackInfo callbackInfo) {
         if (other instanceof BlinkingPlayer) {
+            callbackInfo.cancel();
+        }
+    }
+
+    @Inject(
+            method = "move",
+            desc = "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onMove(Entity entity, MoverType type, Vec3 movement, CallbackInfo callbackInfo) {
+        if (MovementFreezeManager.active && Minecraft.getInstance().player == entity) {
             callbackInfo.cancel();
         }
     }

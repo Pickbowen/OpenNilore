@@ -1,5 +1,9 @@
 package tech.nilore.utils.renderer.text;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.AddressMode;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
 import java.awt.Color;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,10 +17,12 @@ import org.lwjgl.BufferUtils;
 import tech.nilore.utils.Resources;
 
 public class CustomTextRenderer {
-   private final Font font;
-   private float alpha = 1.0F;
+   private static float alpha = 1.0F;
 
-   public CustomTextRenderer(String name, int size, int from, int to, int textureSize) {
+   private final Font font;
+   private CustomTextRenderer fallback;
+
+   public CustomTextRenderer(String name, int size, int textureSize, int oversample, int... ranges) {
       InputStream in = Resources.open("/assets/nilore/fonts/" + name + ".ttf");
       if (in == null) {
          throw new RuntimeException("Font not found: " + name);
@@ -37,11 +43,15 @@ public class CustomTextRenderer {
 
       ByteBuffer buffer = BufferUtils.createByteBuffer(bytes.length).put(bytes);
       ((java.nio.Buffer)buffer).flip();
-      this.font = new Font(buffer, size, from, to, textureSize, name);
+      this.font = new Font(buffer, size, textureSize, oversample, name, ranges);
    }
 
-   public void setAlpha(float alpha) {
-      this.alpha = alpha;
+   public void setFallback(CustomTextRenderer fallback) {
+      this.fallback = fallback;
+   }
+
+   public void setAlpha(float value) {
+      alpha = value;
    }
 
    public float getWidth(String text, double scale) {
@@ -53,7 +63,8 @@ public class CustomTextRenderer {
          return 0.0;
       }
 
-      return (this.font.getWidth(text) + (double)(shadow ? 0.5F : 0.0F)) * scale;
+      CustomTextRenderer renderer = this.select(text);
+      return (renderer.font.getWidth(text) + (double)(shadow ? 0.5F : 0.0F)) * scale;
    }
 
    public double getHeight(boolean shadow, double scale) {
@@ -61,9 +72,45 @@ public class CustomTextRenderer {
    }
 
    public double render(GuiGraphics guiGraphics, String text, double x, double y, Color color, boolean shadow, double scale) {
-      double width = this.getWidth(text, shadow, scale);
+      if (text == null || text.isEmpty()) {
+         return x;
+      }
+
+      return this.select(text).submit(guiGraphics, text, x, y, color, shadow, scale);
+   }
+
+   private CustomTextRenderer select(String text) {
+      if (this.canRender(text) || this.fallback == null) {
+         return this;
+      }
+
+      return this.fallback.canRender(text) ? this.fallback : this;
+   }
+
+   private boolean canRender(String text) {
+      for (int i = 0; i < text.length(); i++) {
+         int cp = text.codePointAt(i);
+         if (Character.charCount(cp) == 2) {
+            i++;
+         }
+
+         if (cp == 167 && i + 1 < text.length()) {
+            i++;
+            continue;
+         }
+
+         if (!this.font.has(cp)) {
+            return false;
+         }
+      }
+
+      return true;
+   }
+
+   private double submit(GuiGraphics guiGraphics, String text, double x, double y, Color color, boolean shadow, double scale) {
+      double width = this.font.getWidth(text) * scale;
       Identifier atlas = this.font.getTextureLocation();
-      if (guiGraphics == null || text == null || text.isEmpty() || atlas == null || scale == 0.0) {
+      if (guiGraphics == null || atlas == null || scale == 0.0) {
          return width;
       }
 
@@ -74,13 +121,17 @@ public class CustomTextRenderer {
 
       AbstractTexture texture = minecraft.getTextureManager().getTexture(atlas);
       TextQuadRenderState state = TextQuadRenderState.build(
-         this.font, texture.getTextureView(), texture.getSampler(), guiGraphics, text, x, y, color, shadow, scale, this.alpha
+         this.font, texture.getTextureView(), sampler(), guiGraphics, text, x, y, color, shadow, scale, alpha
       );
-      if (state == null) {
-         return width;
+      if (state != null) {
+         guiGraphics.submitGuiElementRenderState(state);
       }
 
-      guiGraphics.submitGuiElementRenderState(state);
-      return x + this.font.getWidth(text) * scale;
+      return x + width;
+   }
+
+   private static GpuSampler sampler() {
+      return RenderSystem.getSamplerCache()
+         .getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.LINEAR, FilterMode.LINEAR, false);
    }
 }

@@ -1,22 +1,22 @@
 package tech.nilore.modules.impl.combat;
 
 import tech.nilore.Nilore;
+import tech.nilore.asm.patch.access.Access;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
-import tech.nilore.events.api.types.Priority;
 import tech.nilore.events.impl.EventAttack;
-import tech.nilore.events.impl.EventMoveInput;
-import tech.nilore.events.impl.EventMotion;
-import tech.nilore.events.impl.EventRespawn;
+import tech.nilore.events.impl.EventUpdate;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
+import tech.nilore.utils.InventoryUtils;
+import tech.nilore.utils.movement.MovementFreezeManager;
 import tech.nilore.values.ValueBuilder;
-import tech.nilore.values.impl.BooleanValue;
-import tech.nilore.values.impl.FloatValue;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.phys.shapes.VoxelShape;
+import tech.nilore.values.impl.ModeValue;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantments;
 
 @ModuleInfo(
    name = "Criticals",
@@ -24,173 +24,112 @@ import net.minecraft.world.phys.shapes.VoxelShape;
    category = Category.COMBAT
 )
 public class Criticals extends Module {
-   private final BooleanValue skipTicksOption = ValueBuilder.create(this, "SkipTicks")
-      .setDefaultBooleanValue(true)
+   public final ModeValue mode = ValueBuilder.create(this, "Mode")
+      .setModes("Switch", "Stuck", "Packet")
+      .setDefaultModeIndex(0)
       .build()
-      .getBooleanValue();
+      .getModeValue();
 
-   private boolean usedSkipTicks;
+   private int previousSlot = -1;
+   private int attackCounter;
+   private boolean fakeCritReady;
 
    @Override
    public void onDisable() {
-      this.reset();
-   }
-
-   @EventTarget
-   public void onRespawn(EventRespawn event) {
-      this.reset();
-   }
-
-   @EventTarget(Priority.LOWEST)
-   public void onMoveInputSprintCancel(EventMoveInput event) {
-      if (!this.isEnabled() || mc.player == null || mc.level == null || mc.options == null) {
-         return;
-      }
-
-      Entity target = Aura.target;
-      if (target == null) {
-         return;
-      }
-
-      if (this.hasHeadBlock()) {
-         this.reset();
-         return;
-      }
-
-      if (this.cantCrit(target)) {
-         this.reset();
-         return;
-      }
-
-      Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
-      if (aura == null || !aura.isEnabled()) {
-         this.reset();
-         return;
-      }
-
-      if (mc.player.getDeltaMovement().y < 0.0
-         && !mc.player.onGround()
-         && mc.player.distanceTo(target) <= 3.0F) {
-         this.forceCancelSprint();
-      }
-   }
-
-   @EventTarget(Priority.HIGH)
-   public void onMotion(EventMotion event) {
-      if (event.getType() != EventType.PRE) {
-         return;
-      }
-
-      if (Aura.target == null) {
-         return;
-      }
-
-      if (this.hasHeadBlock()) {
-         this.reset();
-         return;
-      }
-
-      if (this.cantCrit(Aura.target)) {
-         this.reset();
-      } else {
-         Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
-         if (Aura.target != null) {
-            if (!this.isNull()
-               && mc.player.getDeltaMovement().y < 0.0
-               && !mc.player.onGround()
-               && aura != null
-               && aura.isEnabled()
-               && mc.player.distanceTo(Aura.target) <= 3.0F) {
-               if (this.skipTicksOption.getCurrentValue() && Nilore.skipTicks <= 0) {
-                  Nilore.skipTicks++;
-                  this.usedSkipTicks = true;
-               }
-            } else if (!this.isNull() && (aura == null || !aura.isEnabled())) {
-               this.reset();
-            }
-         }
-      }
+      this.previousSlot = -1;
+      this.attackCounter = 0;
+      this.fakeCritReady = false;
+      MovementFreezeManager.performActionEx();
    }
 
    @EventTarget
    public void onAttack(EventAttack event) {
-      if (!this.isEnabled() || mc.player == null || mc.level == null) {
-         return;
-      }
-
-      if (Aura.target == null) {
-         return;
-      }
-
-      if (event.getTarget() != Aura.target) {
-         return;
-      }
-
-      if (this.hasHeadBlock()) {
-         this.reset();
-         return;
-      }
-
-      Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
-      if (aura != null
-         && aura.isEnabled()
-         && mc.player.getDeltaMovement().y < 0.0
-         && !mc.player.onGround()
-         && mc.player.distanceTo(Aura.target) <= 3.0F) {
-         this.forceCancelSprint();
-      }
-
-      if (this.cantCrit(Aura.target)) {
-         this.reset();
-      }
-   }
-
-   private boolean cantCrit(Entity target) {
       if (mc.player == null) {
-         return true;
-      }
-
-      if (!(target instanceof LivingEntity living)) {
-         return true;
-      }
-
-      return mc.player.onClimbable()
-         || mc.player.isInWater()
-         || mc.player.isInLava()
-         || mc.player.isPassenger()
-         || this.hasHeadBlock()
-         || living.hurtTime > 10
-         || living.getHealth() <= 0.0F;
-   }
-
-   private boolean hasHeadBlock() {
-      if (mc.player == null || mc.level == null) {
-         return false;
-      }
-
-      Iterable<VoxelShape> collisions = mc.level.getBlockCollisions(mc.player, mc.player.getBoundingBox().move(0.0, 0.5, 0.0));
-      return collisions.iterator().hasNext();
-   }
-
-   private boolean isNull() {
-      return mc.player == null || mc.level == null;
-   }
-
-   private void forceCancelSprint() {
-      if (mc.player == null || mc.options == null) {
          return;
       }
 
-      if (mc.player.isSprinting() || mc.options.keySprint.isDown()) {
-         mc.options.keySprint.setDown(false);
-         mc.player.setSprinting(false);
+      if (event.getType() == EventType.PRE) {
+         if (this.mode.isCurrentMode("Stuck")) {
+            this.attackCounter++;
+            if (this.attackCounter % 2 == 0) {
+               this.fakeCritReady = true;
+            }
+         }
+
+         if (this.mode.isCurrentMode("Switch")) {
+            this.selectSword();
+         }
+
+         return;
+      }
+
+      if (this.mode.isCurrentMode("Switch") && this.previousSlot != -1) {
+         this.restoreSlot();
       }
    }
 
-   private void reset() {
-      if (this.usedSkipTicks) {
-         Nilore.skipTicks = 0;
-         this.usedSkipTicks = false;
+   @EventTarget
+   public void onUpdate(EventUpdate event) {
+      if (!this.mode.isCurrentMode("Stuck") || mc.player == null || mc.level == null) {
+         return;
       }
+
+      if (Aura.target != null && this.aura().isValidTarget(Aura.target)) {
+         if (mc.player.fallDistance > 0.0F && !this.fakeCritReady && mc.player.getDeltaMovement().y < 0.05) {
+            MovementFreezeManager.performAction();
+         } else if (this.fakeCritReady) {
+            this.fakeCritReady = false;
+         }
+      } else {
+         this.attackCounter = 0;
+      }
+   }
+
+   private void selectSword() {
+      this.previousSlot = -1;
+      Inventory inventory = mc.player.getInventory();
+      int selected = (Integer)Access.get(inventory, "selected");
+      int slot = -1;
+      double best = 0.0;
+
+      for (int i = 0; i < 9; i++) {
+         ItemStack stack = inventory.getItem(i);
+         if (stack.isEmpty() || selected == i) {
+            continue;
+         }
+
+         double score = stack.isEnchanted() ? InventoryUtils.getEnchantmentLevel(Enchantments.SHARPNESS, stack) * 0.5 : 0.0;
+         if (score > best) {
+            best = score;
+            slot = i;
+         }
+      }
+
+      if (slot != -1 && selected != slot) {
+         this.previousSlot = selected;
+         Access.set(inventory, "selected", slot);
+      }
+   }
+
+   private void restoreSlot() {
+      Inventory inventory = mc.player.getInventory();
+      Access.set(inventory, "selected", this.previousSlot);
+      int selected = (Integer)Access.get(inventory, "selected");
+      int carried = (Integer)Access.get(mc.gameMode, "carriedIndex");
+      if (selected != carried) {
+         Access.set(mc.gameMode, "carriedIndex", selected);
+         mc.getConnection().send(new ServerboundSetCarriedItemPacket(selected));
+      }
+
+      this.previousSlot = -1;
+   }
+
+   public static boolean isPacketMode() {
+      Module module = Nilore.getInstance().getModuleManager().getModule(Criticals.class);
+      return module instanceof Criticals criticals && criticals.isEnabled() && criticals.mode.isCurrentMode("Packet");
+   }
+
+   private Aura aura() {
+      return (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
    }
 }

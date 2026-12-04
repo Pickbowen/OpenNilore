@@ -76,8 +76,14 @@ public final class PlayerPatch {
         // sprint reset is replaced by "stay sprinting". The aura stops sprint itself one tick
         // before the swing, so only that deliberate stop ever reaches the server.
         if (Nilore.getInstance() != null) {
-            if (Aura.keepSprintActive()) {
-                return;
+            Object sprinting = invocation.args().isEmpty() ? null : invocation.args().get(0);
+            if (Boolean.FALSE.equals(sprinting)) {
+                if (Aura.keepSprintActive()) {
+                    return;
+                }
+                if (Aura.keepSprintEnabled()) {
+                    invocation.args().set(0, true);
+                }
             }
             EventAttackSlowdown event = new EventAttackSlowdown();
             Nilore.getInstance().getEventManager().call(event);

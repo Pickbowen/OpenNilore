@@ -33,6 +33,7 @@ public final class PatchClassFileTransformer implements ClassFileTransformer {
 
     private final Map<String, List<Class<?>>> index;
     private volatile int transformed;
+    private volatile int skipped;
 
     public PatchClassFileTransformer() {
         this.index = PatchRegistry.byTarget();
@@ -40,6 +41,10 @@ public final class PatchClassFileTransformer implements ClassFileTransformer {
 
     public int transformedCount() {
         return transformed;
+    }
+
+    public int skippedCount() {
+        return skipped;
     }
 
     @Override
@@ -58,12 +63,18 @@ public final class PatchClassFileTransformer implements ClassFileTransformer {
             ClassNode node = new ClassNode();
             reader.accept(node, ClassReader.SKIP_FRAMES);
 
+            PatchReport report = new PatchReport();
             int applications = 0;
             for (Class<?> patch : patches) {
-                applications += PatchTransformer.apply(patch, node);
+                applications += PatchTransformer.apply(patch, node, report);
+            }
+            if (!report.skipped().isEmpty()) {
+                skipped += report.skipped().size();
+                LOGGER.error("{} handler(s) did not apply on {}: {}", report.skipped().size(), className,
+                        report.skipped());
             }
             if (applications == 0) {
-                LOGGER.warn("Patches for {} applied nothing — leaving class untouched", className);
+                LOGGER.error("Patches for {} applied nothing — leaving class untouched", className);
                 return null;
             }
 

@@ -47,8 +47,6 @@ public class PacketUtils {
 
    public static boolean canDelay(Packet<?> packet) {
       return !(packet instanceof ClientboundPlayerChatPacket)
-         && !(packet instanceof ClientboundSystemChatPacket)
-         && !(packet instanceof ClientboundDisguisedChatPacket)
          && !(packet instanceof ClientboundSetDisplayObjectivePacket)
          && !(packet instanceof ClientboundSetEquipmentPacket)
          && !(packet instanceof ClientboundClearTitlesPacket)
@@ -67,10 +65,7 @@ public class PacketUtils {
          && !(packet instanceof ClientboundMoveEntityPacket)
          && !(packet instanceof ClientboundTeleportEntityPacket)
          && !(packet instanceof ClientboundEntityPositionSyncPacket)
-         && !(packet instanceof ClientboundSetEntityDataPacket data && (mc.player == null || data.id() != mc.player.getId()))
          && !(packet instanceof ClientboundKeepAlivePacket)
-         && !(packet instanceof ClientboundDamageEventPacket)
-         && !(packet instanceof ClientboundSetEntityMotionPacket motion && (mc.player == null || motion.getId() != mc.player.getId()))
-         && !(packet instanceof ClientboundPlayerPositionPacket);
+         && !(packet instanceof ClientboundDamageEventPacket);
    }
 }

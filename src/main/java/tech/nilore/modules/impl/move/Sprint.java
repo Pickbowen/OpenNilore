@@ -1,7 +1,8 @@
 package tech.nilore.modules.impl.move;
 
 import tech.nilore.events.api.EventTarget;
-import tech.nilore.events.impl.EventSprint;
+import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
@@ -13,64 +14,22 @@ import tech.nilore.modules.ModuleInfo;
 )
 public class Sprint extends Module {
    @EventTarget
-   public void onSprint(EventSprint event) {
-      if (mc.player == null || mc.screen != null) {
+   public void onState(EventRunTicks event) {
+      if (event.getType() == EventType.POST || mc.player == null) {
          return;
       }
 
-      if (tech.nilore.modules.impl.combat.Aura.consumeSprintKeyHoldOff()) {
-         mc.options.keySprint.setDown(false);
-         return;
-      }
-
-      if (tech.nilore.modules.impl.combat.Aura.noSprint) {
-         mc.options.keySprint.setDown(false);
-         return;
-      }
-
-      if (tech.nilore.modules.impl.combat.Velocity.gotKB && tech.nilore.modules.impl.combat.Velocity.attack > 0) {
-         if (mc.options.keyShift.isDown() || mc.player.input.keyPresses.shift()) {
-            mc.options.keySprint.setDown(false);
-            if (mc.player.isSprinting()) {
-               mc.player.setSprinting(false);
-            }
-            return;
-         }
-
-         mc.options.keySprint.setDown(true);
-         return;
-      }
-
-      if (!this.canSprint()) {
-         mc.options.keySprint.setDown(false);
-         if (mc.player.isSprinting()) {
-            mc.player.setSprinting(false);
-         }
-         return;
-      }
-
-      mc.options.toggleSprint().set(false);
       mc.options.keySprint.setDown(true);
-   }
-
-   private boolean canSprint() {
-      if (mc.player == null || mc.player.isUsingItem()) {
-         return false;
-      }
-
-      var input = mc.player.input;
-      if (mc.options.keyShift.isDown() || input == null || input.keyPresses.shift()) {
-         return false;
-      }
-
-      return input.keyPresses.forward();
+      mc.options.toggleSprint().set(false);
    }
 
    @Override
    public void onDisable() {
-      boolean physicallyDown = com.mojang.blaze3d.platform.InputConstants.isKeyDown(
-         mc.getWindow(), mc.options.keySprint.getKey().getValue()
-      );
-      mc.options.keySprint.setDown(physicallyDown);
+      if (mc.getWindow() == null) {
+         return;
+      }
+
+      mc.options.keySprint.setDown(
+         com.mojang.blaze3d.platform.InputConstants.isKeyDown(mc.getWindow(), mc.options.keySprint.getKey().getValue()));
    }
 }

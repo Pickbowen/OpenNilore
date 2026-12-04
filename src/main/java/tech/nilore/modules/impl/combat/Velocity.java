@@ -1,48 +1,42 @@
 package tech.nilore.modules.impl.combat;
 
-import tech.nilore.Nilore;
-import tech.nilore.events.api.EventTarget;
-import tech.nilore.events.api.types.EventType;
-import tech.nilore.events.impl.EventHandlePacket;
-import tech.nilore.events.impl.EventPositionItem;
-import tech.nilore.events.impl.EventRender2D;
-import tech.nilore.events.impl.EventRespawn;
-import tech.nilore.events.impl.EventRunTicks;
-import tech.nilore.events.impl.EventSprint;
-import tech.nilore.modules.Category;
-import tech.nilore.modules.Module;
-import tech.nilore.modules.ModuleInfo;
-import tech.nilore.modules.impl.move.NoSlow;
-import tech.nilore.utils.ChatUtils;
-import tech.nilore.utils.CpsManager;
-import tech.nilore.utils.PacketUtils;
-import tech.nilore.utils.RenderUtils;
-import tech.nilore.utils.SmoothAnimationTimer;
-import tech.nilore.utils.Vector2f;
-import tech.nilore.utils.network.ServerPacketManager;
-import tech.nilore.utils.rotation.Rotation;
-import tech.nilore.utils.rotation.RotationManager;
-import tech.nilore.utils.rotation.RotationUtils;
-import tech.nilore.values.ValueBuilder;
-import tech.nilore.values.impl.BooleanValue;
-import tech.nilore.values.impl.FloatValue;
-import tech.nilore.values.impl.ModeValue;
-import com.mojang.blaze3d.platform.InputConstants;
 import java.awt.Color;
 import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
-import net.minecraft.network.protocol.game.ServerboundSwingPacket;
-import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
-import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import tech.nilore.Nilore;
+import tech.nilore.events.api.EventTarget;
+import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.api.types.Priority;
+import tech.nilore.events.impl.EventGlobalPacket;
+import tech.nilore.events.impl.EventMoveInput;
+import tech.nilore.events.impl.EventPositionItem;
+import tech.nilore.events.impl.EventRender2D;
+import tech.nilore.events.impl.EventRespawn;
+import tech.nilore.events.impl.EventRunTicks;
+import tech.nilore.modules.Category;
+import tech.nilore.modules.Module;
+import tech.nilore.modules.ModuleInfo;
+import tech.nilore.utils.AttackTracker;
+import tech.nilore.utils.ChatUtils;
+import tech.nilore.utils.CpsManager;
+import tech.nilore.utils.MoveUtils;
+import tech.nilore.utils.PacketUtils;
+import tech.nilore.utils.network.ServerPacketManager;
+import tech.nilore.utils.renderer.Fonts;
+import tech.nilore.utils.rotation.Rotation;
+import tech.nilore.utils.rotation.RotationManager;
+import tech.nilore.utils.rotation.RotationUtils;
+import tech.nilore.values.ValueBuilder;
+import tech.nilore.values.impl.BooleanValue;
+import tech.nilore.values.impl.FloatValue;
 
 @ModuleInfo(
    name = "Velocity",
@@ -52,32 +46,19 @@ import net.minecraft.world.phys.Vec3;
 public class Velocity extends Module {
    public static Velocity INSTANCE;
 
-   public static boolean gotKB;
-   public static int attack;
-
-   public final BooleanValue debugHud = ValueBuilder.create(this, "Delay HUD").setDefaultBooleanValue(false).build().getBooleanValue();
    public final BooleanValue debug = ValueBuilder.create(this, "Debug").setDefaultBooleanValue(false).build().getBooleanValue();
-   public final ModeValue mode = ValueBuilder.create(this, "Mode")
-      .setModes("NoXZ", "JumpReset")
-      .setDefaultModeIndex(0)
-      .build()
-      .getModeValue();
+   public final BooleanValue debugFails = ValueBuilder.create(this, "Debug Fails").setDefaultBooleanValue(false).build().getBooleanValue();
+   public final BooleanValue showDelayHud = ValueBuilder.create(this, "Delay HUD").setDefaultBooleanValue(false).build().getBooleanValue();
    public final BooleanValue fireballCooldown = ValueBuilder.create(this, "Fireball Cooldown").setDefaultBooleanValue(true).build().getBooleanValue();
-   public final FloatValue maxDelay = ValueBuilder.create(this, "Max Delay")
-      .setDefaultFloatValue(20.0F)
-      .setFloatStep(1.0F)
-      .setMinFloatValue(5.0F)
-      .setMaxFloatValue(40.0F)
-      .build()
-      .getFloatValue();
-   public final FloatValue targetMotion = ValueBuilder.create(this, "Target Motion")
+   public final BooleanValue waitForGround = ValueBuilder.create(this, "Delay Till Ground").setDefaultBooleanValue(false).build().getBooleanValue();
+   public final FloatValue targetHorizontalSpeed = ValueBuilder.create(this, "Target Motion")
       .setDefaultFloatValue(0.15F)
       .setFloatStep(0.05F)
       .setMinFloatValue(0.05F)
       .setMaxFloatValue(0.5F)
       .build()
       .getFloatValue();
-   public final BooleanValue multiTargetFix = ValueBuilder.create(this, "Multi Target").setDefaultBooleanValue(true).build().getBooleanValue();
+   public final BooleanValue multiTarget = ValueBuilder.create(this, "Multi Target").setDefaultBooleanValue(true).build().getBooleanValue();
    public final FloatValue releaseDistance = ValueBuilder.create(this, "Release Distance")
       .setDefaultFloatValue(1.6F)
       .setFloatStep(0.1F)
@@ -86,332 +67,228 @@ public class Velocity extends Module {
       .build()
       .getFloatValue();
 
-   private int coolDownTicks;
-   private Entity target;
-   private Vec3 motion = Vec3.ZERO;
-   private ClientboundSetEntityMotionPacket kbPacket;
-   private int aimSkipTicks;
-   private boolean ownsDesync;
-   private int jumpTicks;
-   private boolean jumpKeyForced;
+   public static boolean activeValue;
+   public static int count;
 
-   private static final int MAIN_COLOR = new Color(150, 45, 45, 255).getRGB();
-   private final SmoothAnimationTimer progress = new SmoothAnimationTimer(0.0F, 0.2F);
-   private boolean progressActive;
-   private boolean inDelayWindow;
+   private int fireballCooldownTicks;
+   private Entity reductionTarget;
+   private ClientboundSetEntityMotionPacket heldVelocityPacket;
 
    public Velocity() {
       INSTANCE = this;
    }
 
-   public static void setAttack(int value) {
-      attack = value;
-   }
-
    @Override
    public void onEnable() {
-      this.reset();
+      this.performActionAlt();
    }
 
    @Override
    public void onDisable() {
-      this.reset();
-      if (ServerPacketManager.deSyncing && !NoSlow.isDesyncing()) {
-         ServerPacketManager.reset(false);
-      }
+      this.performActionAlt();
+   }
 
-      this.inDelayWindow = false;
+   private void performActionAlt() {
+      if (activeValue) {
+         this.reductionTarget = null;
+         ServerPacketManager.setActive();
+
+         activeValue = false;
+         count = 0;
+         this.heldVelocityPacket = null;
+      }
    }
 
    @EventTarget
    public void onRespawn(EventRespawn event) {
-      this.target = null;
-      this.coolDownTicks = 0;
-      gotKB = false;
-      attack = 0;
-      this.kbPacket = null;
-      this.aimSkipTicks = 0;
-      this.inDelayWindow = false;
-      this.cancelProgressBar();
-      ServerPacketManager.stop();
+      this.reductionTarget = null;
+      this.fireballCooldownTicks = 0;
+      activeValue = false;
+      count = 0;
+      this.heldVelocityPacket = null;
    }
 
-   public void reset() {
-      if (this.ownsDesync && ServerPacketManager.deSyncing) {
-         ServerPacketManager.reset(false);
-      }
-
-      this.ownsDesync = false;
-      this.target = null;
-      this.coolDownTicks = 0;
-      gotKB = false;
-      attack = 0;
-      this.kbPacket = null;
-      this.aimSkipTicks = 0;
-      this.inDelayWindow = false;
-      this.cancelProgressBar();
-      this.releaseJumpKey();
+   private boolean isValidEx() {
+      return mc.player != null
+         && !mc.player.isUsingItem()
+         && mc.player.isSprinting()
+         && (mc.player.onGround() || !this.waitForGround.getCurrentValue());
    }
 
-   @EventTarget(4)
-   public void onPacket(EventHandlePacket event) {
-      if (mc.player == null || mc.level == null) {
+   @EventTarget(Priority.HIGH)
+   public void onMinecraftClient(EventRunTicks event) {
+      if (event.getType() != EventType.PRE) {
          return;
       }
 
-      boolean cancelled = event.isCancelled();
-      Packet<ClientGamePacketListener> packet = event.getPacket();
-
-      if (packet instanceof ClientboundSetEntityMotionPacket wrapper
-         && wrapper.getId() == mc.player.getId()
-         && this.coolDownTicks <= 0
-         && this.shouldReduce(wrapper)
-         && !NoSlow.isDesyncing()) {
-         if (this.mode.isCurrentMode("JumpReset")) {
-            this.jumpTicks = 1;
-            if (this.debug.getCurrentValue()) {
-               ChatUtils.addChatMessage("§bVelocity: jump reset");
+      if (this.fireballCooldownTicks <= 0 && mc.player != null && mc.level != null) {
+         if (activeValue && ServerPacketManager.active && this.isValidEx()) {
+            Entity entity = this.getEntity();
+            if (entity != null
+               && RotationUtils.getClosestPoint(mc.player.getEyePosition(), entity.getBoundingBox())
+                     .distanceTo(mc.player.getEyePosition())
+                  <= (double)this.releaseDistance.getCurrentValue()) {
+               this.setActiveEx(true);
             }
+         }
+
+         if (count > 0) {
+            count--;
+            this.performActionSafe();
+         }
+      }
+   }
+
+   private Entity getEntity() {
+      if (Aura.target == null) {
+         return null;
+      }
+
+      Aura aura = this.aura();
+      if (!aura.isValidTarget(Aura.target)) {
+         Vec3 eye = mc.player.getEyePosition();
+         AABB box = Aura.target.getBoundingBox();
+         Rotation rotation = RotationUtils.getRotations(eye, RotationUtils.getClosestPoint(eye, box));
+         if (!RotationUtils.rayHitsBox(rotation.getYaw(), rotation.getPitch(), 3.0, box)) {
+            return null;
+         }
+
+         RotationManager.requestRotation(rotation.toVec2f(), 2);
+      }
+
+      return Aura.target;
+   }
+
+   private void setActiveEx(boolean flag) {
+      if (flag) {
+         ServerPacketManager.releaseUntil(() -> this.heldVelocityPacket);
+      } else {
+         ServerPacketManager.setActive();
+      }
+
+      activeValue = false;
+      this.heldVelocityPacket = null;
+      if (mc.player == null) {
+         count = 0;
+      } else {
+         double len = new Vec3(mc.player.getDeltaMovement().x, 0.0, mc.player.getDeltaMovement().z).length();
+         count = this.computeInt(len);
+         this.applyText("Sync, ticks used: 0 calculated attacks: " + count + ".");
+      }
+   }
+
+   private int computeInt(double d) {
+      double threshold = (double)this.targetHorizontalSpeed.getCurrentValue();
+      if (d < threshold) {
+         return 0;
+      }
+
+      for (int i = 1; i <= 8; i++) {
+         d *= 0.6;
+         if (d < threshold) {
+            return i;
+         }
+      }
+
+      return 9;
+   }
+
+   private void performActionImpl() {
+      if (count == 0 && !activeValue) {
+         this.applyText("Hit complete.");
+         ServerPacketManager.setActive();
+      }
+   }
+
+   private void performActionSafe() {
+      this.performActionImpl();
+      if (this.reductionTarget == null) {
+         this.reductionTarget = this.getEntity();
+      }
+
+      if (this.reductionTarget != null) {
+         if (mc.player.isSprinting()) {
+            PacketUtils.sendPacket(ServerboundInteractPacket.createAttackPacket(this.reductionTarget, mc.player.isShiftKeyDown()));
+            mc.player.setDeltaMovement(mc.player.getDeltaMovement().multiply(0.6, 1.0, 0.6));
+            mc.player.swing(InteractionHand.MAIN_HAND);
+            CpsManager.click();
+            AttackTracker.INSTANCE.performAction();
+            Aura.resetAttackTimer();
+            Aura.lastAttackSprint = mc.player.isSprinting();
+         } else if (this.debugFails.getCurrentValue()) {
+            this.applyTextCustom("not sprinting.");
+         }
+
+         this.reductionTarget = null;
+      } else {
+         this.performActionCustom();
+      }
+   }
+
+   private void performActionCustom() {
+      if (this.debugFails.getCurrentValue()) {
+         if (Aura.target == null) {
+            this.applyTextCustom("raytrace failed. no target.");
          } else {
-            gotKB = true;
-            this.kbPacket = wrapper;
-            this.motion = wrapper.getMovement();
-            this.inDelayWindow = true;
-            if (!ServerPacketManager.deSyncing) {
-               ServerPacketManager.setup();
-               this.ownsDesync = true;
-            }
+            double dist = RotationUtils.getClosestPoint(mc.player.getEyePosition(), Aura.target.getBoundingBox())
+               .distanceTo(mc.player.getEyePosition());
+            this.applyTextCustom("raytrace failed. dist: " + dist);
          }
-      }
-
-      if (packet instanceof ClientboundPlayerPositionPacket && gotKB) {
-         if (this.debug.getCurrentValue()) {
-            ChatUtils.addChatMessage("§cVelocity: flag detected, cooling down");
-         }
-
-         this.coolDownTicks = 2;
-      }
-
-      if (!cancelled && ServerPacketManager.onPacket(packet, mc.getConnection())) {
-         event.setCancelled(true);
       }
    }
 
-   private boolean shouldReduce(ClientboundSetEntityMotionPacket packet) {
-      Vec3 movement = packet.getMovement();
-      return this.aura().isEnabled()
-         && !mc.player.isUsingItem()
-         && Math.hypot(movement.x, movement.z) >= (double)this.targetMotion.getCurrentValue();
-   }
-
-   @EventTarget(3)
-   public void onRotation(EventRunTicks event) {
+   @EventTarget(Priority.HIGH)
+   public void onDisableRotation(EventRunTicks event) {
       if (event.getType() != EventType.PRE) {
          return;
       }
 
       if (mc.player == null) {
-         this.reset();
-         return;
-      }
+         this.performActionAlt();
+      } else if (this.fireballCooldownTicks > 0) {
+         this.fireballCooldownTicks--;
+         this.performActionAlt();
+      } else {
+         if (activeValue) {
+            if (!ServerPacketManager.active) {
+               this.performActionAlt();
+               this.applyTextEx("Reset, reason: not desyncing.");
+            } else {
+               if (Aura.target == null) {
+                  this.performActionAlt();
+                  this.applyTextEx("Reset, reason: aura no target.");
+                  return;
+               }
 
-      if (this.mode.isCurrentMode("JumpReset")) {
-         if (this.ownsDesync) {
-            this.reset();
+               if ((this.isValidEx() || this.multiTarget.getCurrentValue() && Aura.targets.size() > 1) && this.isValidAlt()) {
+                  this.setActiveEx(false);
+               }
+            }
          }
 
-         this.tickJumpReset();
-         return;
-      }
-
-      if (this.coolDownTicks > 0) {
-         this.coolDownTicks--;
-         this.reset();
-         return;
-      }
-
-      if (!gotKB) {
-         if (this.ownsDesync && ServerPacketManager.deSyncing) {
-            ServerPacketManager.reset(false);
-            this.ownsDesync = false;
+         if (activeValue && count > 0) {
+            mc.options.keySprint.setDown(true);
          }
-         return;
-      }
-
-      if (!ServerPacketManager.deSyncing) {
-         this.reset();
-         return;
-      }
-
-      if (this.debugHud.getCurrentValue()) {
-         this.progressActive = true;
-         this.progress.target = Mth.clamp((float)ServerPacketManager.deSyncTick / 40.0F * 100.0F, 0.0F, 100.0F);
-      }
-
-      if (ServerPacketManager.deSyncTick >= this.maxDelay.getCurrentValue()) {
-         if (this.debug.getCurrentValue()) {
-            ChatUtils.addChatMessage(
-               "§cVelocity: timed out after " + ServerPacketManager.deSyncTick
-                  + " ticks, " + ServerPacketManager.delayedCount() + " packets released"
-            );
-         }
-
-         this.reset();
-         return;
-      }
-
-      if (Aura.target == null) {
-         this.reset();
-         if (this.debug.getCurrentValue()) {
-            ChatUtils.addChatMessage("§cVelocity: reset, aura has no target");
-         }
-         return;
-      }
-
-      if ((this.ready() || this.multiTargetFix.getCurrentValue() && Aura.targets.size() > 1)
-         && this.checkAsyncTargets()) {
-         this.release();
-      }
-
-      if (gotKB && attack > 0) {
-         mc.options.keySprint.setDown(true);
       }
    }
 
-   @EventTarget(4)
-   public void onInput(EventRunTicks event) {
-      if (event.getType() != EventType.PRE || mc.player == null) {
-         return;
-      }
-
-      if (this.coolDownTicks > 0) {
-         return;
-      }
-
-      if (gotKB
-         && ServerPacketManager.deSyncing
-         && this.ready()
-         && Aura.target != null
-         && this.inRaycast(Aura.target)
-         && RotationUtils.getClosestPoint(mc.player.getEyePosition(), Aura.target.getBoundingBox())
-               .distanceTo(mc.player.getEyePosition())
-            <= (double)this.releaseDistance.getCurrentValue()) {
-         this.release();
-      }
-
-      if (attack <= 0) {
-         return;
-      }
-
-      Entity aimTarget = this.target != null ? this.target : this.findTarget();
-      this.target = aimTarget;
-
-      if (aimTarget == null || !this.serverAimValid(aimTarget)) {
-         if (++this.aimSkipTicks > 5) {
-            this.aimSkipTicks = 0;
-            attack--;
-         }
-
-         return;
-      }
-
-      this.aimSkipTicks = 0;
-      attack--;
-      this.reduce();
-   }
-
-   private void release() {
-      int ticks = ServerPacketManager.deSyncTick;
-      int delayed = ServerPacketManager.delayedCount();
-      ServerPacketManager.reset(false);
-      gotKB = false;
-      this.ownsDesync = false;
-      this.kbPacket = null;
-      this.inDelayWindow = false;
-      this.cancelProgressBar();
-      double strength = new Vec3(mc.player.getDeltaMovement().x, 0.0, mc.player.getDeltaMovement().z).length();
-      attack = this.calculateAttacks(strength) + 1;
-      if (this.debug.getCurrentValue()) {
-         ChatUtils.addChatMessage(
-            "§aVelocity: sync after " + ticks + " ticks, " + delayed + " packets delayed, attacks " + attack
-         );
-      }
-   }
-
-   private Entity findTarget() {
-      return Aura.target != null && this.inRaycast(Aura.target) ? Aura.target : null;
-   }
-
-   private boolean serverAimValid(Entity entity) {
-      if (entity == null) {
+   private boolean isValidAlt() {
+      if (Aura.target == null || mc.level == null) {
          return false;
       }
 
-      Rotation rotation = this.currentRotation();
-      if (rotation == null) {
-         return true;
-      }
-
-      double range = Math.max(3.0, (double)this.releaseDistance.getCurrentValue() + 1.0);
-      return RotationUtils.didHitEntity(rotation.getYaw(), rotation.getPitch(), range, entity);
-   }
-
-   private boolean inRaycast(Entity entity) {
-      if (entity == null) {
-         return false;
-      }
-
-      Rotation rotation = this.currentRotation();
-      if (rotation == null) {
-         return false;
-      }
-
-      return RotationUtils.didHitEntity(rotation.getYaw(), rotation.getPitch(), (double)this.aura().getAimRange(), entity)
-         && mc.screen == null;
-   }
-
-   private Rotation currentRotation() {
-      if (Aura.rotation != null) {
-         return new Rotation(Aura.rotation.x, Aura.rotation.y);
-      }
-
-      if (mc.player != null) {
-         return new Rotation(mc.player.getYRot(), mc.player.getXRot());
-      }
-
-      return null;
-   }
-
-   @EventTarget(4)
-   public void onItemUse(EventPositionItem event) {
-      if (this.fireballCooldown.getCurrentValue()
-         && !event.isCancelled()
-         && event.getPacket() instanceof ServerboundUseItemPacket
-         && mc.player != null
-         && (mc.player.getOffhandItem().is(Items.FIRE_CHARGE) || mc.player.getMainHandItem().is(Items.FIRE_CHARGE))) {
-         this.coolDownTicks = 10;
-      }
-   }
-
-   private boolean checkAsyncTargets() {
-      Aura aura = this.aura();
-      if (aura.target != null) {
-         for (Entity entity : mc.level.entitiesForRendering()) {
-            if (entity instanceof Player) {
-               AABB box = entity.getBoundingBox();
-               if (aura.isValidTarget(entity)
-                  && RotationUtils.getClosestPoint(mc.player.getEyePosition(), box).distanceTo(mc.player.getEyePosition())
-                     <= (double)this.releaseDistance.getCurrentValue()) {
-                  Rotation rotTo = new Rotation(
-                     mc.player.getEyePosition(), RotationUtils.getClosestPoint(mc.player.getEyePosition(), box)
-                  );
-                  if (RotationUtils.rayHitsBox(rotTo.getYaw(), rotTo.getPitch(), 3.0, box)) {
-                     Aura.targets.add(entity);
-                     Aura.target = entity;
-                     Aura.rotation = new Vector2f(rotTo.getYaw(), rotTo.getPitch());
-                     RotationManager.setRotations(Aura.rotation);
-                     return true;
-                  }
+      Vec3 eye = mc.player.getEyePosition();
+      for (Entity entity : mc.level.entitiesForRendering()) {
+         if (entity instanceof Player player && player.isAlive()) {
+            AABB box = entity.getBoundingBox();
+            Vec3 point = RotationUtils.getClosestPoint(eye, box);
+            if (point.distanceTo(eye) <= (double)this.releaseDistance.getCurrentValue()) {
+               Rotation rotationToPos = RotationUtils.getRotations(eye, point);
+               if (RotationUtils.rayHitsBox(rotationToPos.getYaw(), rotationToPos.getPitch(), 3.0, box)) {
+                  Aura.targets.add(entity);
+                  Aura.target = entity;
+                  RotationManager.requestRotation(rotationToPos.toVec2f(), 2);
+                  return true;
                }
             }
          }
@@ -420,120 +297,100 @@ public class Velocity extends Module {
       return false;
    }
 
-   private void reduce() {
-      if (this.target == null) {
-         this.target = this.findTarget();
-      }
-
-      if (this.target != null) {
-         if (mc.player.isSprinting()) {
-            PacketUtils.sendPacket(ServerboundInteractPacket.createAttackPacket(this.target, mc.player.isShiftKeyDown()));
-            CpsManager.click();
-            Vec3 movement = mc.player.getDeltaMovement();
-            mc.player.setDeltaMovement(movement.x * 0.6, movement.y, movement.z * 0.6);
-            mc.player.swing(InteractionHand.MAIN_HAND);
-            Aura.resetAttackTimer();
-            Aura.lastAttackSprint = mc.player.isSprinting();
-         }
-
-         this.target = null;
-      }
-   }
-
-   private void tickJumpReset() {
-      if (this.jumpTicks > 0) {
-         if (!mc.player.onGround()) {
-            this.releaseJumpKey();
-            return;
-         }
-
-         this.jumpTicks--;
-         if (!mc.options.keyJump.isDown()) {
-            this.jumpKeyForced = true;
-            mc.options.keyJump.setDown(true);
-         }
-         return;
-      }
-
-      this.releaseJumpKey();
-   }
-
-   private void releaseJumpKey() {
-      this.jumpTicks = 0;
-      if (!this.jumpKeyForced) {
-         return;
-      }
-
-      this.jumpKeyForced = false;
-      if (mc.options != null && mc.getWindow() != null) {
-         mc.options.keyJump.setDown(
-            InputConstants.isKeyDown(mc.getWindow(), mc.options.keyJump.getKey().getValue())
-         );
-      }
-   }
-
    @EventTarget
-   public void onSprint(EventSprint event) {
-      if (mc.player == null || mc.screen != null) {
-         return;
-      }
-
-      if (gotKB && attack > 0) {
-         Aura.clearSprintKeyHoldOff();
+   public void onForward(EventMoveInput event) {
+      if (mc.screen == null && (activeValue && ServerPacketManager.active || count > 0)) {
+         event.setForward(1.0F);
+         event.setStrafe(0.0F);
+         event.setSneak(false);
          mc.options.keySprint.setDown(true);
       }
+
+      if (count > 0) {
+         event.setJump(false);
+      }
+
+      if (activeValue
+         && ServerPacketManager.active
+         && Criticals.isPacketMode()
+         && count <= 0
+         && MoveUtils.countData <= 1
+         && Aura.target != null
+         && this.aura().isValidTarget(Aura.target)) {
+         event.setJump(false);
+      }
+   }
+
+   private boolean isEatingGoldenApple() {
+      return mc.player.isUsingItem()
+         && (mc.player.getUseItem().is(Items.GOLDEN_APPLE) || mc.player.getUseItem().is(Items.ENCHANTED_GOLDEN_APPLE));
+   }
+
+   @EventTarget(Priority.LOWEST)
+   public void onRightClick(EventPositionItem event) {
+      if (this.fireballCooldown.getCurrentValue()
+         && !event.isCancelled()
+         && mc.player != null
+         && (mc.player.getOffhandItem().is(Items.FIRE_CHARGE) || mc.player.getMainHandItem().is(Items.FIRE_CHARGE))) {
+         this.fireballCooldownTicks = 10;
+      }
    }
 
    @EventTarget
-   public void onRender2D(EventRender2D event) {
-      if (!this.progressActive) {
+   public void onDirection(EventGlobalPacket event) {
+      if (event.getType() != EventType.RECEIVE || mc.player == null || mc.level == null) {
          return;
       }
 
-      if (!this.debugHud.getCurrentValue()) {
-         this.progressActive = false;
-         return;
-      }
-
-      int x = mc.getWindow().getGuiScaledWidth() / 2 - 50;
-      int y = mc.getWindow().getGuiScaledHeight() / 2 + 15;
-      this.progress.update(true);
-      RenderUtils.drawRoundedRect(event.getGuiGraphics(), (float)x, (float)y, 100.0F, 5.0F, 2.0F, Integer.MIN_VALUE);
-      RenderUtils.drawRoundedRect(event.getGuiGraphics(), (float)x, (float)y, this.progress.value, 5.0F, 2.0F, MAIN_COLOR);
-   }
-
-   private void cancelProgressBar() {
-      this.progressActive = false;
-      this.progress.target = 0.0F;
-      this.progress.value = 0.0F;
-   }
-
-   private int calculateAttacks(double strength) {
-      double threshold = (double)this.targetMotion.getCurrentValue();
-      if (strength < threshold) {
-         return -1;
-      }
-
-      for (int i = 0; i < 8; i++) {
-         strength *= 0.6;
-         if (strength < threshold) {
-            return i;
+      Packet<?> packet = event.getPacket();
+      if (packet instanceof ClientboundSetEntityMotionPacket motion
+         && motion.getId() == mc.player.getId()
+         && this.fireballCooldownTicks <= 0) {
+         boolean flag = this.aura().isEnabled()
+            && !this.isEatingGoldenApple()
+            && new Vec3(motion.getMovement().x, 0.0, motion.getMovement().z).length()
+               >= (double)this.targetHorizontalSpeed.getCurrentValue();
+         if (flag) {
+            activeValue = true;
+            this.heldVelocityPacket = motion;
+            if (!ServerPacketManager.active) {
+               ServerPacketManager.performAction();
+            }
          }
       }
 
-      return 8;
+      if (packet instanceof ClientboundPlayerPositionPacket && activeValue) {
+         this.applyTextEx("Flag Detected");
+         this.fireballCooldownTicks = 2;
+      }
    }
 
-   private boolean ready() {
-      if (mc.player == null) {
-         return false;
+   private void applyText(String text) {
+      if (this.debug.getCurrentValue()) {
+         ChatUtils.addChatMessage("§bVelocity: " + text);
+      }
+   }
+
+   private void applyTextCustom(String text) {
+      ChatUtils.addChatMessage("§cVelocity: " + text);
+   }
+
+   private void applyTextEx(String text) {
+      if (this.debug.getCurrentValue()) {
+         this.applyTextCustom(text);
+      }
+   }
+
+   @EventTarget
+   public void onDrawContext(EventRender2D event) {
+      if (!this.showDelayHud.getCurrentValue() || !activeValue || !ServerPacketManager.active) {
+         return;
       }
 
-      return !mc.player.isUsingItem() && mc.player.isSprinting();
-   }
-
-   public boolean isInDelayWindow() {
-      return this.inDelayWindow;
+      String text = "Delaying SPacket Ticks: " + ServerPacketManager.count;
+      double x = ((double)mc.getWindow().getGuiScaledWidth() - (double)Fonts.harmony.getWidth(text, 0.4)) / 2.0;
+      double y = (double)(mc.getWindow().getGuiScaledHeight() / 2.0F + 50.0F);
+      Fonts.harmony.render(event.getGuiGraphics(), text, x, y, Color.WHITE, true, 0.4);
    }
 
    private Aura aura() {

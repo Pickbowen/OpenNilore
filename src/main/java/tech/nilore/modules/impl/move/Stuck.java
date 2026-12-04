@@ -11,6 +11,7 @@ import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.utils.NetworkUtils;
+import tech.nilore.utils.Vector2f;
 import tech.nilore.utils.rotation.RotationManager;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -43,8 +44,9 @@ public class Stuck extends Module {
    public void onEnable() {
       this.stage = 0;
       this.packet = null;
-      this.lastYaw = RotationManager.rotations.x;
-      this.lastPitch = RotationManager.rotations.y;
+      Vector2f rots = RotationManager.rotations;
+      this.lastYaw = rots != null ? rots.x : mc.player != null ? mc.player.getYRot() : 0.0F;
+      this.lastPitch = rots != null ? rots.y : mc.player != null ? mc.player.getXRot() : 0.0F;
    }
 
    @Override

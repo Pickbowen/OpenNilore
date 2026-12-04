@@ -5,6 +5,7 @@ import net.minecraft.client.Minecraft;
 
 public class MoveUtils {
    private static final Minecraft mc = Minecraft.getInstance();
+   public static int countData;
 
    private static float direction(float forward, float strafe) {
       float direction = mc.player.getYRot();

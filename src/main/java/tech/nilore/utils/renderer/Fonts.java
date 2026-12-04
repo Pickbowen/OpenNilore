@@ -10,8 +10,9 @@ public class Fonts {
    public static CustomTextRenderer icons;
 
    public static void loadFonts() throws IOException, FontFormatException {
-      opensans = new CustomTextRenderer("opensans", 32, 0, 255, 512);
-      harmony = new CustomTextRenderer("harmony", 32, 0, 65535, 16384);
-      icons = new CustomTextRenderer("icon", 32, 59648, 59652, 512);
+      opensans = new CustomTextRenderer("opensans", 32, 2048, 2, 0x20, 0xFF, 0x2000, 0x206F);
+      harmony = new CustomTextRenderer("harmony", 32, 8192, 1, 0x20, 0x7E, 0x2000, 0x206F, 0x3000, 0x303F, 0x4E00, 0x9FFF, 0xFF00, 0xFFEF);
+      icons = new CustomTextRenderer("icon", 32, 512, 2, 59648, 59652);
+      opensans.setFallback(harmony);
    }
 }

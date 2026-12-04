@@ -116,9 +116,7 @@ public class BlurUtils {
          GL.enableBlend();
          GL.defaultBlendFunc();
 
-         applyMaskedBlur(stack, mainFramebuffer, width, height, EventType.BLUR, fbos[0], 1.0F);
-
-         applyMaskedBlur(stack, mainFramebuffer, width, height, EventType.BLUR_TARGETHUD, fbos[0], 1.0F);
+         applyMaskedBlur(stack, mainFramebuffer, width, height, fbos[0], 1.0F);
       } catch (Throwable throwable) {
          unavailable = true;
          LOGGER.error("HUD backdrop blur failed and has been disabled for this session", throwable);
@@ -169,9 +167,10 @@ public class BlurUtils {
    }
 
    private static void applyMaskedBlur(
-           PoseStack stack, int mainFramebuffer, int width, int height, EventType maskType, Framebuffer blurTexture, float alpha
+           PoseStack stack, int mainFramebuffer, int width, int height, Framebuffer blurTexture, float alpha
    ) {
-      maskTarget.paintMask(stack, maskType);
+      maskTarget.paintMask(stack, EventType.BLUR, true);
+      maskTarget.paintMask(stack, EventType.BLUR_TARGETHUD, false);
       int maskTexture = maskTarget.glTextureId();
       if (maskTexture <= 0) {
          return;

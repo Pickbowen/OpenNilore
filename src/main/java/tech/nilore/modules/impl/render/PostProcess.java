@@ -1,6 +1,7 @@
 package tech.nilore.modules.impl.render;
 
 import tech.nilore.Nilore;
+import tech.nilore.events.api.EventTarget;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
@@ -35,8 +36,8 @@ public class PostProcess extends Module {
       .setFloatStep(1.0F)
       .build()
       .getFloatValue();
-   public void applyHudPostProcess(PoseStack stack) {
 
+   public void applyHudPostProcess(PoseStack stack) {
       if (!hasMaskConsumers()) {
          return;
       }
@@ -44,7 +45,6 @@ public class PostProcess extends Module {
       if (this.blur.getCurrentValue()) {
          BlurUtils.onRenderAfterWorld(stack, this.blurFPS.getCurrentValue(), (int)this.strength.getCurrentValue());
       }
-
    }
 
    private static boolean hasMaskConsumers() {

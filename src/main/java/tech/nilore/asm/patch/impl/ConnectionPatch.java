@@ -19,9 +19,12 @@ import tech.nilore.asm.patch.runtime.CallbackInfo;
 import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventGlobalPacket;
+import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.modules.impl.misc.InventoryCleaner;
 import tech.nilore.utils.HttpUtils;
 import tech.nilore.utils.NetworkUtils;
+import tech.nilore.utils.movement.MovementFreezeManager;
+import tech.nilore.utils.network.ServerPacketManager;
 
 /**
  * Global packet hooks, formerly {@code tech.mixin.MixinConnection}.
@@ -70,11 +73,19 @@ public final class ConnectionPatch {
             invocation.call();
             return;
         }
+        if (Disabler.shouldDelay(packet)) {
+            return;
+        }
         EventGlobalPacket event = new EventGlobalPacket(EventType.RECEIVE, packet);
         Nilore.getInstance().getEventManager().call(event);
-        if (!event.isCancelled()) {
-            invocation.call();
+        if (event.isCancelled()) {
+            return;
         }
+        if (ServerPacketManager.onPacket(packet)) {
+            return;
+        }
+        MovementFreezeManager.handlePacket(packet);
+        invocation.call();
     }
 
     @WrapInvoke(
