@@ -1,5 +1,6 @@
 #include "nt_guard.h"
 
+#include <tlhelp32.h>
 #include <windows.h>
 #include <winternl.h>
 
@@ -8,11 +9,83 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #include "inline_hook.h"
 #include "openzen.h"
 
 namespace ntguard {
+
+namespace {
+
+struct FreezeState {
+    HANDLE snapshot = INVALID_HANDLE_VALUE;
+    std::vector<HANDLE> threads;
+};
+
+void thaw_state(FreezeState& s) {
+    for (HANDLE h : s.threads) {
+        ResumeThread(h);
+        CloseHandle(h);
+    }
+    s.threads.clear();
+    if (s.snapshot != INVALID_HANDLE_VALUE) {
+        CloseHandle(s.snapshot);
+        s.snapshot = INVALID_HANDLE_VALUE;
+    }
+}
+
+bool freeze_state(FreezeState& s) {
+    const DWORD selfPid = GetCurrentProcessId();
+    const DWORD selfTid = GetCurrentThreadId();
+
+    for (int pass = 0; pass < 8; ++pass) {
+        s.snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (s.snapshot == INVALID_HANDLE_VALUE) return false;
+
+        THREADENTRY32 te{};
+        te.dwSize = sizeof(te);
+        DWORD seen = 0;
+        if (Thread32First(s.snapshot, &te)) {
+            do {
+                if (te.th32OwnerProcessID != selfPid) continue;
+                if (te.th32ThreadID == selfTid) continue;
+                ++seen;
+                HANDLE h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+                if (!h) continue;
+                if (SuspendThread(h) == static_cast<DWORD>(-1)) {
+                    CloseHandle(h);
+                    continue;
+                }
+                s.threads.push_back(h);
+            } while (Thread32Next(s.snapshot, &te));
+        }
+
+        if (seen > 0 && s.threads.size() == seen) return true;
+        thaw_state(s);
+    }
+    return false;
+}
+
+} // namespace
+
+FreezeGuard::FreezeGuard() : impl_(new FreezeState()) {
+    FreezeState* s = static_cast<FreezeState*>(impl_);
+    if (!freeze_state(*s)) {
+        openzen::log::error("freeze: could not quiesce threads; patching live");
+    }
+}
+
+FreezeGuard::~FreezeGuard() {
+    FreezeState* s = static_cast<FreezeState*>(impl_);
+    thaw_state(*s);
+    delete s;
+    impl_ = nullptr;
+}
+
+bool FreezeGuard::ok() const {
+    return impl_ != nullptr;
+}
 
 namespace {
 
@@ -367,7 +440,10 @@ bool write_first_stage(HookRec& h) {
                             static_cast<void*>(h.target));
         return false;
     }
-    std::memcpy(h.target, buf, static_cast<size_t>(h.displaced));
+    {
+        FreezeGuard freeze;
+        std::memcpy(h.target, buf, static_cast<size_t>(h.displaced));
+    }
     return true;
 }
 

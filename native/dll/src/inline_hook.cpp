@@ -4,6 +4,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "nt_guard.h"
 #include "openzen.h"
 
 namespace hwid {
@@ -268,12 +269,16 @@ bool install_inline_hook(void* target_v, void* hook_v, void** original) {
         slot->target = nullptr;
         return false;
     }
-    target[1] = static_cast<BYTE>(rel);
-    target[2] = static_cast<BYTE>(rel >> 8);
-    target[3] = static_cast<BYTE>(rel >> 16);
-    target[4] = static_cast<BYTE>(rel >> 24);
-    for (int i = kPatchSize; i < need; ++i) target[i] = 0x90;
-    target[0] = 0xE9;
+
+    BYTE patch[kMaxDisplace + 8];
+    patch[0] = 0xE9;
+    std::memcpy(patch + 1, &rel, 4);
+    for (int i = kPatchSize; i < need; ++i) patch[i] = 0x90;
+
+    {
+        ntguard::FreezeGuard freeze;
+        std::memcpy(target, patch, static_cast<size_t>(need));
+    }
     DWORD ignored = 0;
     VirtualProtect(target, static_cast<size_t>(need), old, &ignored);
     FlushInstructionCache(GetCurrentProcess(), target, static_cast<size_t>(need));

@@ -6,6 +6,7 @@ import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
+import tech.nilore.modules.impl.combat.Aura;
 
 @ModuleInfo(
    name = "Sprint",
@@ -16,6 +17,13 @@ public class Sprint extends Module {
    @EventTarget
    public void onState(EventRunTicks event) {
       if (event.getType() == EventType.POST || mc.player == null) {
+         return;
+      }
+
+      // The aura stops the sprint on purpose before a swing that has to crit (vanilla refuses to
+      // crit while sprinting). Re-pressing the key here would let aiStep restart it inside the same
+      // tick, so the head and tail state match and no STOP packet is emitted at all.
+      if (Aura.sprintStopTicks > 0) {
          return;
       }
 

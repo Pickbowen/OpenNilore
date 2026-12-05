@@ -4,11 +4,12 @@
 #include <cstdio>
 #include <mutex>
 
+#if !defined(OPENZEN_RELEASE)
+
 namespace openzen::log {
 
 namespace {
     std::mutex g_mutex;
-    HANDLE g_file = INVALID_HANDLE_VALUE;
 
     void write_line(const char* level, const char* fmt, va_list ap) {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -17,41 +18,22 @@ namespace {
         GetLocalTime(&st);
 
         char buf[2048];
-        int prefix = std::snprintf(buf, sizeof buf,
-                                   "[%02d:%02d:%02d.%03d %s] ",
-                                   st.wHour, st.wMinute, st.wSecond,
-                                   st.wMilliseconds, level);
+        int prefix = std::snprintf(buf, sizeof buf, "[%02d:%02d:%02d.%03d %s] ",
+                                   st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, level);
         if (prefix < 0) prefix = 0;
-        int body = std::vsnprintf(buf + prefix, sizeof buf - prefix - 2, fmt, ap);
+        int body = std::vsnprintf(buf + prefix, sizeof buf - prefix - 3, fmt, ap);
         if (body < 0) body = 0;
         int total = prefix + body;
-        if (total > (int)sizeof buf - 2) total = (int)sizeof buf - 2;
+        if (total > (int)sizeof buf - 3) total = (int)sizeof buf - 3;
         buf[total++] = '\r';
         buf[total++] = '\n';
+        buf[total] = '\0';
 
         OutputDebugStringA(buf);
-
-        if (g_file != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            WriteFile(g_file, buf, (DWORD)total, &written, nullptr);
-            FlushFileBuffers(g_file);
-        }
     }
 }
 
 void init() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_file != INVALID_HANDLE_VALUE) return;
-
-    wchar_t tmp[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tmp);
-    if (n == 0 || n > MAX_PATH) return;
-
-    wchar_t path[MAX_PATH];
-    std::swprintf(path, MAX_PATH, L"%sopenzen.log", tmp);
-
-    g_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
 void info(const char* fmt, ...) {
@@ -67,3 +49,5 @@ void error(const char* fmt, ...) {
 }
 
 } // namespace openzen::log
+
+#endif

@@ -11,9 +11,13 @@ import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.utils.InventoryUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
+import tech.nilore.utils.rotation.Rotation;
+import tech.nilore.utils.rotation.RotationManager;
+import tech.nilore.utils.rotation.RotationUtils;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.ModeValue;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantments;
@@ -74,7 +78,7 @@ public class Criticals extends Module {
          return;
       }
 
-      if (Aura.target != null && this.aura().isValidTarget(Aura.target)) {
+      if (Aura.target != null && this.isAimedAt(Aura.target)) {
          if (mc.player.fallDistance > 0.0F && !this.fakeCritReady && mc.player.getDeltaMovement().y < 0.05) {
             MovementFreezeManager.performAction();
          } else if (this.fakeCritReady) {
@@ -83,6 +87,22 @@ public class Criticals extends Module {
       } else {
          this.attackCounter = 0;
       }
+   }
+
+   /**
+    * Reference {@code KillAura.isValidTarget}: the aim ray has to actually reach the box.
+    *
+    * <p>The local {@code Aura.isValidTarget} is a target-class filter with no ray at all, so testing
+    * it here froze the motion whenever a legal target merely existed nearby — including while the
+    * crosshair pointed somewhere else entirely.</p>
+    */
+   private boolean isAimedAt(Entity target) {
+      if (mc.player == null || mc.screen != null) {
+         return false;
+      }
+
+      Rotation active = RotationManager.getActiveRotation();
+      return RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, target.getBoundingBox());
    }
 
    private void selectSword() {
@@ -127,9 +147,5 @@ public class Criticals extends Module {
    public static boolean isPacketMode() {
       Module module = Nilore.getInstance().getModuleManager().getModule(Criticals.class);
       return module instanceof Criticals criticals && criticals.isEnabled() && criticals.mode.isCurrentMode("Packet");
-   }
-
-   private Aura aura() {
-      return (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
    }
 }

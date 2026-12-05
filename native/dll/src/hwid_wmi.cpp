@@ -24,29 +24,19 @@ namespace hwid {
 
 namespace {
 
-// ---- real CoCreateInstance ------------------------------------------------
 typedef HRESULT (STDAPICALLTYPE* CoCreateInstance_t)(
     REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
 
 std::atomic<bool> g_seen_wbem{false};
 
-// Resolved on first use: with early injection COM is not loaded yet, and the
-// hook still has to be armed for the modules that bring it in later.
 CoCreateInstance_t g_real_CoCreate = nullptr;
 int g_wmi_patched = 0;
 bool g_wmi_active = false;
 std::mutex g_mtx;
 
-// The fake set lives in spoof_values.cpp so the registry hook and this one
-// report the same machine, and so each device class gets its own value.
-
-// ---- fake IWbemClassObject ------------------------------------------------
-// A hand-written forwarding wrapper. Swapping the object's vtable pointer is
-// cheaper but kills the process: the provider's own Get() reaches its state
-// through the vptr, so a foreign table makes it read garbage. Every method is
-// forwarded explicitly here, and only Get() is answered from the fake set.
-
 IWbemClassObject* wrap_object(IWbemClassObject* real);
+
+void* g_fake_object_vtable = nullptr;
 
 bool assign_string(VARIANT* pVal, CIMTYPE* pType, long* plFlavor, const std::wstring& fake) {
     if (fake.empty()) return false;
@@ -62,11 +52,6 @@ bool assign_string(VARIANT* pVal, CIMTYPE* pType, long* plFlavor, const std::wst
     return true;
 }
 
-/**
- * Per-class dispatch. Matching on the property name alone made every class that has
- * a SerialNumber report the same value - on a real machine the BIOS, the board and
- * the disk never share one - so the class decides which fake is returned.
- */
 bool fill_fingerprint(const std::wstring& cls, LPCWSTR name, VARIANT* pVal,
                       CIMTYPE* pType, long* plFlavor) {
     if (!name || !pVal) return false;
@@ -93,9 +78,6 @@ bool fill_fingerprint(const std::wstring& cls, LPCWSTR name, VARIANT* pVal,
         if (_wcsicmp(name, L"ProcessorId") == 0)       return assign_string(pVal, pType, plFlavor, v.processor_id);
         return false;
     }
-    // Win32_Volume.SerialNumber is a UINT32, so that class is deliberately not
-    // answered with a BSTR here; Win32_LogicalDisk is handled by the wrapper,
-    // which still has the real serial in hand.
     if (cls == L"Win32_ComputerSystem") {
         if (_wcsicmp(name, L"Name") == 0)              return assign_string(pVal, pType, plFlavor, v.computer_name);
         return false;
@@ -105,7 +87,6 @@ bool fill_fingerprint(const std::wstring& cls, LPCWSTR name, VARIANT* pVal,
         return false;
     }
 
-    // Unknown class: only names that cannot belong to anything else.
     if (_wcsicmp(name, L"UUID") == 0)                  return assign_string(pVal, pType, plFlavor, v.product_uuid);
     if (_wcsicmp(name, L"ProcessorId") == 0)           return assign_string(pVal, pType, plFlavor, v.processor_id);
     return false;
@@ -159,7 +140,6 @@ struct FakeWbemObject : IWbemClassObject {
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IWbemClassObject) {
-            *ppv = static_cast<IWbemClassObject*>(this);
             AddRef();
             return S_OK;
         }
@@ -215,7 +195,11 @@ struct FakeWbemObject : IWbemClassObject {
         return hr;
     }
     HRESULT STDMETHODCALLTYPE CompareTo(long flags, IWbemClassObject* other) override {
-        auto* ours = dynamic_cast<FakeWbemObject*>(other);
+        FakeWbemObject* ours = nullptr;
+        if (other && g_fake_object_vtable
+                && *reinterpret_cast<void**>(other) == g_fake_object_vtable) {
+            ours = static_cast<FakeWbemObject*>(other);
+        }
         return real_->CompareTo(flags, ours ? ours->real_ : other);
     }
     HRESULT STDMETHODCALLTYPE GetNames(LPCWSTR qualifier, long flags, VARIANT* qualifier_val,
@@ -270,13 +254,15 @@ struct FakeWbemObject : IWbemClassObject {
     }
 };
 
-// Takes over the caller's reference: whoever held `real` now holds the wrapper,
-// so no AddRef here and no Release of the original until the wrapper dies.
 IWbemClassObject* wrap_object(IWbemClassObject* real) {
-    return real ? new FakeWbemObject(real) : nullptr;
+    if (!real) return nullptr;
+    auto* fake = new FakeWbemObject(real);
+    if (!g_fake_object_vtable) {
+        g_fake_object_vtable = *reinterpret_cast<void**>(fake);
+    }
+    return fake;
 }
 
-// ---- proxy IEnumWbemClassObject --------------------------------------------
 struct FakeEnum : IEnumWbemClassObject {
     IEnumWbemClassObject* real_;
     ULONG refs_ = 1;
@@ -285,7 +271,6 @@ struct FakeEnum : IEnumWbemClassObject {
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IEnumWbemClassObject) {
-            *ppv = static_cast<IEnumWbemClassObject*>(this); AddRef(); return S_OK;
         }
         return real_->QueryInterface(riid, ppv);
     }
@@ -314,7 +299,6 @@ struct FakeEnum : IEnumWbemClassObject {
     HRESULT STDMETHODCALLTYPE Skip(long t, ULONG n) override { return real_->Skip(t, n); }
 };
 
-// ---- proxy IWbemServices ----------------------------------------------------
 struct FakeWbemServices : IWbemServices {
     IWbemServices* real_;
     ULONG refs_ = 1;
@@ -323,7 +307,6 @@ struct FakeWbemServices : IWbemServices {
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IWbemServices) {
-            *ppv = static_cast<IWbemServices*>(this); AddRef(); return S_OK;
         }
         return real_->QueryInterface(riid, ppv);
     }
@@ -339,8 +322,6 @@ struct FakeWbemServices : IWbemServices {
     HRESULT STDMETHODCALLTYPE GetObject(const BSTR p, long f, IWbemContext* c, IWbemClassObject** o,
         IWbemCallResult** r) override {
         HRESULT hr = real_->GetObject(p, f, c, o, r);
-        // Singleton path (Win32_ComputerSystemProduct / Win32_BIOS ...): the returned
-        // object must be wrapped too, otherwise Get() is never intercepted.
         if (SUCCEEDED(hr) && o && *o) *o = wrap_object(*o);
         return hr;
     }
@@ -382,7 +363,6 @@ struct FakeWbemServices : IWbemServices {
     HRESULT STDMETHODCALLTYPE CreateInstanceEnumAsync(const BSTR p, long f, IWbemContext* c, IWbemObjectSink* s) override { return real_->CreateInstanceEnumAsync(p, f, c, s); }
 };
 
-// ---- proxy IWbemLocator ----------------------------------------------------
 struct FakeWbemLocator : IWbemLocator {
     IWbemLocator* real_;
     ULONG refs_ = 1;
@@ -391,7 +371,6 @@ struct FakeWbemLocator : IWbemLocator {
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IWbemLocator) {
-            *ppv = static_cast<IWbemLocator*>(this); AddRef(); return S_OK;
         }
         return real_->QueryInterface(riid, ppv);
     }
@@ -411,7 +390,6 @@ struct FakeWbemLocator : IWbemLocator {
 
 CoCreateInstance_t real_co_create();
 
-// ---- CoCreateInstance hook -------------------------------------------------
 HRESULT STDAPICALLTYPE HookCoCreateInstance(
     REFCLSID rclsid, LPUNKNOWN outer, DWORD ctx, REFIID riid, LPVOID* ppv)
 {
@@ -420,11 +398,9 @@ HRESULT STDAPICALLTYPE HookCoCreateInstance(
     HRESULT hr = real(rclsid, outer, ctx, riid, ppv);
     if (FAILED(hr) || !ppv || !*ppv) return hr;
 
-    // Only wrap the WBEM locator when the caller asked for it.
     if (IsEqualCLSID(rclsid, CLSID_WbemLocator) &&
         IsEqualIID(riid, IID_IWbemLocator) && ppv && *ppv) {
         auto realLoc = static_cast<IWbemLocator*>(*ppv);
-        *ppv = new FakeWbemLocator(realLoc);
         if (!g_seen_wbem.exchange(true)) {
             openzen::log::info("HWID WMI spoof: first WbemLocator creation intercepted");
         }
@@ -448,7 +424,6 @@ int install_wmi() {
     std::lock_guard<std::mutex> lk(g_mtx);
     if (g_wmi_active) return g_wmi_patched;
 
-    // Same set the registry hook serves, generated on first access.
     values();
 
     int patched = install_import("OLE32.dll", "CoCreateInstance",

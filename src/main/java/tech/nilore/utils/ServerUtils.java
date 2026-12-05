@@ -18,7 +18,7 @@ public class ServerUtils {
    private static int grimTransactionCount = 0;
    public static final Map<String, AtomicInteger> HEALTHS = new HashMap<>();
 
-   @EventTarget(0)
+   @EventTarget(4)
    public void onAllPackets(EventGlobalPacket e) {
       if (e.getType() == EventType.RECEIVE) {
          if (e.getPacket() instanceof ClientboundPingPacket) {

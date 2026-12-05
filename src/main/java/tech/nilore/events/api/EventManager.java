@@ -2,7 +2,6 @@ package tech.nilore.events.api;
 
 import tech.nilore.events.api.events.Event;
 import tech.nilore.events.api.events.EventStoppable;
-import tech.nilore.events.api.types.Priority;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.concurrent.ConcurrentHashMap;
@@ -10,12 +9,14 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Comparator;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 public final class EventManager {
    private static final Logger log = LogManager.getLogger(EventManager.class);
+   private static long REGISTRATION_ORDER;
    private final Map<Class<? extends Event>, List<EventManager.MethodData>> REGISTRY_MAP = new ConcurrentHashMap<>();
 
    public void register(Object object) {
@@ -60,7 +61,8 @@ public final class EventManager {
 
    private void register(Method method, Object object) {
       Class<? extends Event> indexClass = (Class<? extends Event>)method.getParameterTypes()[0];
-      final EventManager.MethodData data = new EventManager.MethodData(object, method, method.getAnnotation(EventTarget.class).value());
+      final EventManager.MethodData data = new EventManager.MethodData(object, method,
+              method.getAnnotation(EventTarget.class).value(), REGISTRATION_ORDER++);
       if (!data.getTarget().isAccessible()) {
          data.getTarget().setAccessible(true);
       }
@@ -103,16 +105,17 @@ public final class EventManager {
    }
 
    private void sortListValue(Class<? extends Event> indexClass) {
-      List<EventManager.MethodData> sortedList = new CopyOnWriteArrayList<>();
-
-      for (byte priority : Priority.VALUE_ARRAY) {
-         for (EventManager.MethodData data : this.REGISTRY_MAP.get(indexClass)) {
-            if (data.getPriority() == priority) {
-               sortedList.add(data);
-            }
-         }
-      }
-
+      // Sorting by the actual value keeps listeners whose priority falls outside the named
+      // constants. Rebuilding from a fixed value list silently dropped them: dispatch then ran every
+      // other handler and that module never fired, with no error anywhere.
+      List<EventManager.MethodData> sortedList = new CopyOnWriteArrayList<>(this.REGISTRY_MAP.get(indexClass));
+      // Reference bus order: higher priority value first, and within one value the earlier
+      // registration runs first. OrbitEventBus reaches the same layout by walking an ascending list
+      // and inserting while `new.priority <= existing.priority`, which stops ahead of the first
+      // strictly smaller entry and therefore lands after its equals. This used to reverse the order
+      // term, so two handlers on the same slot ran in the opposite order to the reference project.
+      sortedList.sort(Comparator.comparingInt(EventManager.MethodData::getPriority).reversed()
+              .thenComparingLong(EventManager.MethodData::getOrder));
       this.REGISTRY_MAP.put(indexClass, sortedList);
    }
 
@@ -159,11 +162,17 @@ public final class EventManager {
       private final Object source;
       private final Method target;
       private final byte priority;
+      private final long order;
 
-      public MethodData(Object source, Method target, byte priority) {
+      public MethodData(Object source, Method target, byte priority, long order) {
          this.source = source;
          this.target = target;
          this.priority = priority;
+         this.order = order;
+      }
+
+      public long getOrder() {
+         return this.order;
       }
 
       public Object getSource() {

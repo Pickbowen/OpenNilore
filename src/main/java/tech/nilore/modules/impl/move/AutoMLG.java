@@ -3,6 +3,8 @@ package tech.nilore.modules.impl.move;
 import tech.nilore.Nilore;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.impl.EventClientTick;
+import tech.nilore.events.impl.EventDisableRotation;
 import tech.nilore.events.impl.EventHandlePacket;
 import tech.nilore.events.impl.EventPositionItem;
 import tech.nilore.events.impl.EventRunTicks;
@@ -12,10 +14,7 @@ import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.modules.impl.combat.Velocity;
 import tech.nilore.utils.RayTraceUtils;
-import tech.nilore.utils.Vector2f;
 import tech.nilore.utils.rotation.Rotation;
-import tech.nilore.utils.rotation.RotationSmoother;
-import java.util.Random;
 import tech.nilore.utils.rotation.RotationManager;
 import tech.nilore.utils.scaffold.ScaffoldRotationHelper;
 import tech.nilore.values.ValueBuilder;
@@ -28,7 +27,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
-import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.world.InteractionHand;
@@ -40,7 +38,12 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.AirBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.BushBlock;
 import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.SnowLayerBlock;
+import net.minecraft.world.level.block.TallGrassBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
@@ -50,7 +53,7 @@ import net.minecraft.world.phys.Vec3;
 
 @ModuleInfo(
    name = "AutoMLG",
-   description = "MLG water, anti-fire and water pickup (ported from Southside AutoBucket)",
+   description = "MLG water, anti-fire and water pickup",
    category = Category.MOVEMENT
 )
 public class AutoMLG extends Module {
@@ -67,37 +70,56 @@ public class AutoMLG extends Module {
    private final BooleanValue macePriority = ValueBuilder.create(this, "Mace Priority").setDefaultBooleanValue(true).build().getBooleanValue();
    public final BooleanValue fireballCooldown = ValueBuilder.create(this, "Fireball Cooldown").setDefaultBooleanValue(true).build().getBooleanValue();
    private int coolDownTicks = 0;
-   public boolean interactRequired = false;
-   public Vector2f rots;
-   private static final double AIM_SPEED = 150.0;
-   private static final double AIM_SPEED_URGENT = 400.0;
-   private final RotationSmoother rotationSmoother = new RotationSmoother(new Random());
-   public boolean rotation = false;
-   int oldSlot = -1;
-   private BlockPos placedWaterPos;
-   public boolean shouldReceive = false;
-   private int busyTicks = 0;
+   /**
+    * Reference {@code AutoBucket} state machine.
+    *
+    * <p>{@code rotationPending} means an angle was submitted this tick and is waiting for the client
+    * tick hook to consume it. {@code collectWaterPending} means a water source has to be picked back
+    * up after the landing. {@code pendingActionTicks} bounds both, so a failed attempt can never
+    * leave the module stuck holding the bucket.</p>
+    */
+   private boolean rotationPending;
+   private boolean collectWaterPending;
+   private int pendingActionTicks;
+   private int previousSlot = -1;
    private int ticksSinceTeleport = 100;
+   private BlockPos placedWaterPos;
+   /** True while this module owns the tick's rotation; read by AutoThrow and Helper to yield. */
+   public boolean rotation = false;
 
-   public boolean isBusy() {
-      if (this.interactRequired || this.shouldReceive) {
-         ++this.busyTicks;
-         if (this.busyTicks > 20) {
-            this.shouldReceive = false;
-            this.interactRequired = false;
-            this.busyTicks = 0;
-            if (this.oldSlot != -1) {
-               this.selectSlot(this.oldSlot);
-               this.oldSlot = -1;
-            }
+   /** Reference {@code isValidEx}: a pass is in flight. */
+   public boolean isValidEx() {
+      return this.rotationPending || this.collectWaterPending;
+   }
 
-            return false;
-         } else {
-            return true;
-         }
-      } else {
-         this.busyTicks = 0;
+   /**
+    * Reference {@code isValidAlt}: bounded lifetime for the pass.
+    *
+    * <p>Returns {@code false} once the pass is older than 20 ticks, dropping it and giving the slot
+    * back instead of leaving the bucket in hand for the rest of the session.</p>
+    */
+   public boolean isValidAlt() {
+      if (!this.isValidEx()) {
+         this.pendingActionTicks = 0;
          return false;
+      }
+
+      if (++this.pendingActionTicks <= 20) {
+         return true;
+      }
+
+      this.collectWaterPending = false;
+      this.rotationPending = false;
+      this.pendingActionTicks = 0;
+      this.performActionImpl();
+      return false;
+   }
+
+   /** Reference {@code performActionImpl}: gives the held slot back. */
+   private void performActionImpl() {
+      if (this.previousSlot != -1 && mc.player != null) {
+         this.selectSlot(this.previousSlot);
+         this.previousSlot = -1;
       }
    }
 
@@ -131,14 +153,13 @@ public class AutoMLG extends Module {
       }
    }
 
-   @EventTarget(3)
+   @EventTarget(1)
    public void onTick(EventRunTicks event) {
       if (event.getType() != EventType.PRE) {
          return;
       }
 
-      this.rots = null;
-      this.rotation = false;
+      this.rotation = this.isValidEx();
       if (mc.player == null) {
          return;
       }
@@ -148,115 +169,243 @@ public class AutoMLG extends Module {
          return;
       }
 
-      this.isBusy();
       if (this.coolDownTicks > 0) {
          --this.coolDownTicks;
       }
 
-      if (mc.player.isUsingItem() || mc.screen != null) {
+      // Pick the placed water back up once the player is standing again.
+      if (this.placedWaterPos != null && mc.player.onGround()) {
+         this.retrievePlacedWater();
+      }
+   }
+
+   /**
+    * Reference {@code AutoBucket#onDisableRotation}: decides and submits the MLG angle from inside
+    * the rotation veto event.
+    *
+    * <p>{@code RotationManager.updateRotations} dispatches that event before it collects requests,
+    * so an angle submitted here is arbitrated and settled in this very tick — that is what lets the
+    * whole pass run without ever writing the player's view.</p>
+    */
+   @EventTarget
+   public void onDisableRotation(EventDisableRotation event) {
+      if (mc.player == null || mc.level == null) {
+         return;
+      }
+      if (this.ticksSinceTeleport < 3 || mc.player.isUsingItem() || mc.screen != null) {
          return;
       }
 
-      BlockPos ground = this.findGroundBelow();
-      boolean shouldMLG = false;
-      if (this.mlg.getCurrentValue() && ground != null && !mc.player.isInWater()) {
-         double distanceToGround = mc.player.getY() - (double)(ground.getY() + 1);
-         shouldMLG = mc.player.getDeltaMovement().y < -0.05
-            && distanceToGround > 0.0
-            && distanceToGround <= 4.0
-            && mc.player.fallDistance + distanceToGround > (double)this.minDistance.getCurrentValue();
+      // Bounded lifetime for a pass that never gets consumed. This must not gate the start of a pass:
+      // isValidAlt() reports "a pass is in flight", so using it here rejected every first attempt.
+      if (this.isValidEx()) {
+         if (++this.pendingActionTicks > 20) {
+            this.rotationPending = false;
+            this.collectWaterPending = false;
+            this.pendingActionTicks = 0;
+            this.rotation = false;
+            this.performActionImpl();
+            return;
+         }
+
+         // Already submitted and waiting for the client tick hook. Re-running the decision would
+         // re-select the bucket slot every tick and overwrite previousSlot with the bucket itself.
+         if (this.rotationPending) {
+            return;
+         }
+      } else {
+         this.pendingActionTicks = 0;
       }
 
+      boolean shouldMLG = this.shouldMLG();
       boolean shouldAntiFire = this.fire.getCurrentValue()
          && mc.player.isOnFire()
          && !mc.player.hasEffect(MobEffects.FIRE_RESISTANCE)
          && !mc.player.isInWater()
          && !this.isAuraWorking()
          && this.coolDownTicks <= 0;
-      boolean shouldPlaceWater = shouldMLG || shouldAntiFire;
-      if (shouldPlaceWater) {
-         int waterBucketSlot = this.getBucketSlot(Items.WATER_BUCKET);
-         if (waterBucketSlot == -1) {
-            shouldPlaceWater = false;
-         } else {
-            this.placeWaterBucket(waterBucketSlot, ground);
-         }
+      if (!shouldMLG && !shouldAntiFire) {
+         return;
       }
 
-            if (this.placedWaterPos != null && mc.player.onGround()) {
-         this.retrievePlacedWater();
+      int waterBucketSlot = this.getBucketSlot(Items.WATER_BUCKET);
+      if (waterBucketSlot == -1) {
+         return;
       }
+
+      BlockPos target = this.pickTarget();
+      if (target == null) {
+         return;
+      }
+
+      Rotation requested = ScaffoldRotationHelper.getRotation(target, Direction.UP);
+      if (requested == null) {
+         return;
+      }
+
+      // Snapping happens here, once, on the submitted angle. Everything downstream (the move packet
+      // and the use packet) then carries the same grid-aligned value.
+      this.previousSlot = mc.player.getInventory().getSelectedSlot();
+      this.selectSlot(waterBucketSlot);
+      RotationManager.requestRotation(gcdQuantize(requested), RotationManager.PRIORITY_MLG);
+      this.rotationPending = true;
+      this.placedWaterPos = target.above();
+      this.rotation = true;
    }
 
-   @EventTarget(4)
-   public void onRotationApplied(EventRunTicks event) {
-      if (event.getType() != EventType.PRE) {
+   /**
+    * Reference {@code AutoBucket#isValidImpl}: the fall is long enough to be worth catching.
+    *
+    * <p>Deliberately does not look at the ground. The scan lives in {@link #pickTarget()} and is a
+    * separate step: while the player is still high up it returns nothing and this method keeps
+    * returning true every tick, so the pass simply waits until the blocks under the player enter the
+    * box. Folding the scan into this test (as an earlier version did) made the condition impossible
+    * to satisfy — the scan only finds blocks once the player is already close, but the distance term
+    * needed them to be found far earlier.</p>
+    */
+   private boolean shouldMLG() {
+      if (!this.mlg.getCurrentValue() || mc.player.isInWater()) {
+         return false;
+      }
+
+      // Jump boost stretches the fall, so the reference raises the bar by the amplifier.
+      float threshold = this.minDistance.getCurrentValue();
+      MobEffectInstance jumpBoost = mc.player.getEffect(MobEffects.JUMP_BOOST);
+      if (jumpBoost != null) {
+         threshold += jumpBoost.getAmplifier() + 1;
+      }
+
+      return mc.player.fallDistance > threshold;
+   }
+
+   /**
+    * Reference {@code AutoBucket#onMinecraftClient}: consumes the settled angle.
+    *
+    * <p>Runs on the client tick hook, after {@code updateRotations} has settled the angle and before
+    * {@code handleKeybinds}, which is the same slot the reference uses. The use call gets its angle
+    * from {@code ItemUseDispatcher}'s cut-in window (installed on {@code MultiPlayerGameMode.useItem}),
+    * so nothing here touches {@code setYRot}/{@code setXRot}.</p>
+    */
+   @EventTarget
+   public void onClientTick(EventClientTick event) {
+      if (!this.rotationPending || mc.player == null || mc.gameMode == null) {
          return;
       }
 
-      if (this.rots == null) {
+      Rotation current = RotationManager.getCurrentRotation();
+      if (current == null) {
+         // The pass was vetoed this tick; stay pending until pendingActionTicks expires.
          return;
       }
 
-      RotationManager.active = true;
-
-      if (this.interactRequired) {
-         BlockHitResult result = RayTraceUtils.getFacedBlock(this.rots.x, this.rots.y, blockState -> {
-            if (blockState.getBlock() instanceof LiquidBlock) {
-               return false;
-            }
-
-            return RayTraceUtils.isIgnoredBlock(blockState);
-         });
-         if (result == null) {
-            if (mc.player.getInventory().getItem(mc.player.getInventory().getSelectedSlot()).getItem().equals(Items.BUCKET)) {
-               this.shouldReceive = true;
-            }
-
-            if (this.oldSlot != -1) {
-               this.selectSlot(this.oldSlot);
-               this.oldSlot = -1;
-            }
-
-            return;
-         }
-
-         this.interactRequired = false;
-         mc.hitResult = result;
-                  if (mc.getConnection() != null && mc.player != null) {
-            mc.getConnection()
-               .send(
-                  new ServerboundMovePlayerPacket.Rot(
-                     this.rots.x, this.rots.y, mc.player.onGround(), mc.player.horizontalCollision
-                  )
-               );
-         }
-         InteractionResult res = mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
-         if (res.consumesAction()) {
+      BlockHitResult hit = RayTraceUtils.getFacedBlock(current.getYaw(), current.getPitch(), AutoMLG::isValidBlock);
+      this.rotationPending = false;
+      if (hit != null) {
+         mc.hitResult = hit;
+         InteractionResult result = mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
+         if (result.consumesAction()) {
             mc.player.swing(InteractionHand.MAIN_HAND);
          }
+      }
 
-         if (mc.player.getInventory().getItem(mc.player.getInventory().getSelectedSlot()).getItem().equals(Items.BUCKET)) {
-            this.shouldReceive = true;
-         }
+      if (mc.player.getInventory().getItem(mc.player.getInventory().getSelectedSlot()).getItem().equals(Items.BUCKET)) {
+         this.collectWaterPending = true;
+      }
 
-         if (this.oldSlot != -1) {
-            this.selectSlot(this.oldSlot);
-            this.oldSlot = -1;
+      this.performActionImpl();
+   }
+
+   /** Reference {@code collectItems} + {@code getEntry}: highest reachable layer, nearest first. */
+   private BlockPos pickTarget() {
+      if (mc.level == null || mc.player == null) {
+         return null;
+      }
+
+      Vec3 velocity = mc.player.getDeltaMovement();
+      int dx = (int)Math.ceil(velocity.x * velocity.x);
+      int dy = (int)Math.ceil(velocity.y * velocity.y);
+      int dz = (int)Math.ceil(velocity.z * velocity.z);
+      BlockPos origin = mc.player.blockPosition();
+      AABB playerBox = mc.player.getBoundingBox();
+      ArrayList<Entry> found = new ArrayList<>();
+
+      for (int i = -dx; i <= dx; i++) {
+         for (int j = -dz; j <= dz; j++) {
+            for (int k = 0; k <= dy; k++) {
+               BlockPos pos = origin.offset(i, 0, j).below(k);
+               BlockState state = mc.level.getBlockState(pos);
+               AABB box = new AABB(pos).setMaxY((double)(pos.getY() + 3));
+               if (box.intersects(playerBox) && !state.isAir()) {
+                  found.add(new Entry(pos, box));
+               }
+            }
          }
       }
+
+      if (found.isEmpty()) {
+         return null;
+      }
+
+      found.sort(Comparator.comparingInt(entry -> entry.position().getY()));
+      Collections.reverse(found);
+      int topY = found.getFirst().position().getY();
+      found.removeIf(entry -> entry.position().getY() != topY);
+
+      AABB box = mc.player.getBoundingBox();
+      Vec3 center = box.getCenter().with(Direction.Axis.Y, box.minY);
+      found.sort(Comparator.comparingDouble(entry -> Vec3.atLowerCornerOf(entry.position()).distanceToSqr(center)));
+      found.sort(Comparator.comparing(entry -> !entry.bounds().contains(mc.player.position())));
+      return found.getFirst().position();
+   }
+
+   private record Entry(BlockPos position, AABB bounds) {
+   }
+
+   /**
+    * Reference {@code AutoBucket#isValidBlock(BlockState)}: the "soft" blocks a ray passes through.
+    *
+    * <p>Used as the skip predicate of {@code RayTraceUtils.getFacedBlock}, which accepts a block only
+    * when the predicate returns {@code false}. Air, plants and snow layers therefore do not stop the
+    * ray — it keeps going until it reaches the solid face the water will actually land on. Liquids
+    * return {@code false} so the pass never treats open water as the placement face.</p>
+    */
+   private static boolean isValidBlock(BlockState state) {
+      Block block = state.getBlock();
+      return block instanceof LiquidBlock
+         ? false
+         : block instanceof BushBlock || block instanceof SnowLayerBlock || block instanceof AirBlock || block instanceof TallGrassBlock;
+   }
+
+   /** Sensitivity grid the client can actually produce; angles off this grid read as synthetic. */
+   private static float gcdStep() {
+      float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
+      if (sensitivity == 0.5F) {
+         // 1.20.5+ remaps the default sensitivity slightly below 0.5.
+         sensitivity = 0.47887325F;
+      }
+
+      float f = sensitivity * 0.6F + 0.2F;
+      return f * f * f * 1.2F;
+   }
+
+   /** Snaps an angle pair onto the sensitivity grid the mouse itself would produce. */
+   private static float[] gcdQuantize(float yaw, float pitch) {
+      float step = gcdStep();
+      return new float[]{yaw - yaw % step, pitch - pitch % step};
+   }
+
+   private static Rotation gcdQuantize(Rotation rotation) {
+      float[] snapped = gcdQuantize(rotation.getYaw(), rotation.getPitch());
+      return new Rotation(snapped[0], snapped[1]);
    }
 
    @Override
    public void onDisable() {
-      this.rots = null;
       this.rotation = false;
-      this.interactRequired = false;
-      this.shouldReceive = false;
-      if (this.oldSlot != -1 && mc.player != null) {
-         this.selectSlot(this.oldSlot);
-         this.oldSlot = -1;
-      }
+      this.rotationPending = false;
+      this.collectWaterPending = false;
+      this.pendingActionTicks = 0;
+      this.performActionImpl();
    }
 
    private boolean hasEmptyBucket() {
@@ -303,43 +452,10 @@ public class AutoMLG extends Module {
       return possibleBoxes.getFirst();
    }
 
-   private BlockPos findGroundBelow() {
-      BlockPos.MutableBlockPos pos = mc.player.blockPosition().mutable();
-      for (int i = 0; i <= 32; i++) {
-         pos.move(0, -1, 0);
-         BlockState state = mc.level.getBlockState(pos);
-         if (!state.isAir() && state.getFluidState().isEmpty() && state.isFaceSturdy(mc.level, pos, Direction.UP)) {
-            return pos.immutable();
-         }
-      }
-
-      return null;
-   }
-
-   private void placeWaterBucket(int waterBucketSlot, BlockPos target) {
-      if (waterBucketSlot == -1) {
-         return;
-      }
-      if (target == null) {
-         target = this.findGroundBelow();
-         if (target == null) {
-            return;
-         }
-      }
-
-      this.oldSlot = mc.player.getInventory().getSelectedSlot();
-            Rotation r = new Rotation(
-         mc.player.getEyePosition(), new Vec3((double)target.getX() + 0.5, (double)target.getY() + 1.0, (double)target.getZ() + 0.5)
-      );
-      this.selectSlot(waterBucketSlot);
-      this.interactItem(r);
-      this.placedWaterPos = target.above();
-   }
-
    private void retrievePlacedWater() {
       BlockPos pos = this.placedWaterPos;
       this.placedWaterPos = null;
-      if (pos == null || mc.level == null || this.oldSlot != -1) {
+      if (pos == null || mc.level == null || this.previousSlot != -1) {
          return;
       }
 
@@ -353,7 +469,9 @@ public class AutoMLG extends Module {
          return;
       }
 
-      this.oldSlot = mc.player.getInventory().getSelectedSlot();
+      if (this.previousSlot == -1) {
+         this.previousSlot = mc.player.getInventory().getSelectedSlot();
+      }
       Rotation r = new Rotation(
          mc.player.getEyePosition(), new Vec3((double)pos.getX() + 0.5, (double)pos.getY() + 0.5, (double)pos.getZ() + 0.5)
       );
@@ -399,7 +517,9 @@ public class AutoMLG extends Module {
    }
 
    private void retrieveWaterBlock() {
-      this.oldSlot = mc.player.getInventory().getSelectedSlot();
+      if (this.previousSlot == -1) {
+         this.previousSlot = mc.player.getInventory().getSelectedSlot();
+      }
       int emptyBucketSlot = this.getBucketSlot(Items.BUCKET);
       if (emptyBucketSlot == -1) {
          return;
@@ -413,7 +533,7 @@ public class AutoMLG extends Module {
       Rotation r = getLookAtWaterBlock(pos);
       this.selectSlot(emptyBucketSlot);
       this.interactItem(r);
-      this.shouldReceive = false;
+      this.collectWaterPending = false;
    }
 
    private int getBucketSlot(Item item) {
@@ -438,10 +558,17 @@ public class AutoMLG extends Module {
       return rotation == null ? new Rotation(mc.player.getYRot(), mc.player.getXRot()) : rotation;
    }
 
+   /**
+    * Submits a silent interaction angle for the slot that is already selected.
+    *
+    * <p>Used by the water pickup path, which picks its own target instead of going through the
+    * falling-player scan. The angle still travels the same route as the MLG pass: snapped to the
+    * sensitivity grid, queued with the module's priority, consumed by {@link #onClientTick}.</p>
+    */
    public void interactItem(Rotation rotation) {
-      this.rots = new Vector2f(rotation.getYaw(), rotation.getPitch());
+      RotationManager.requestRotation(gcdQuantize(rotation), RotationManager.PRIORITY_MLG);
+      this.rotationPending = true;
       this.rotation = true;
-      this.interactRequired = true;
    }
 
    public static BlockPos findScoopableWaterBlock() {

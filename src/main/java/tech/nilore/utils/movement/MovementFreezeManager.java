@@ -23,8 +23,15 @@ public class MovementFreezeManager {
       return mc.player != null && mc.level != null && mc.player.getDeltaMovement() != null;
    }
 
+   /**
+    * Freezes the current motion for the tick.
+    *
+    * <p>{@code !activeValue} mirrors the reference: while a knockback freeze is engaged the motion
+    * vector already belongs to that pass, and re-capturing it here would overwrite the value the
+    * freeze is meant to restore.</p>
+    */
    public static void performAction() {
-      if (isValid() && !active) {
+      if (isValid() && !active && !activeValue) {
          vector = mc.player.getDeltaMovement();
          factor = mc.player.fallDistance;
          active = true;
@@ -60,7 +67,7 @@ public class MovementFreezeManager {
       }
    }
 
-   @EventTarget(0)
+   @EventTarget(4)
    public void onTick(EventRunTicks event) {
       if (!isValid()) {
          return;
@@ -99,6 +106,15 @@ public class MovementFreezeManager {
       }
    }
 
+   /**
+    * Folds an explosion knockback into the frozen motion vector.
+    *
+    * <p>Deliberately different from the reference project, which calls
+    * {@code vector.add(...)} and discards the result. {@link Vec3} is immutable there, so the
+    * reference line never changes {@code vector} and explosion knockback is silently dropped from
+    * the freeze. Assigning the sum back is the intended behaviour; do not "align" this to the
+    * reference.</p>
+    */
    private static void addMotion(Vec3 vec) {
       if (vector != null) {
          vector = vector.add(vec.x, vec.y, vec.z);

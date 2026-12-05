@@ -137,7 +137,7 @@ public class Stuck extends Module {
       this.toggle();
    }
 
-   @EventTarget(1)
+   @EventTarget(3)
    public void onPacket(EventPacket e) {
       if (e.getPacket() instanceof ServerboundMovePlayerPacket) {
          e.setCancelled(true);

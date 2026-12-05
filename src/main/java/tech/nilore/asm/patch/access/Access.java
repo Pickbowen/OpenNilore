@@ -227,4 +227,43 @@ public final class Access {
     public static boolean isStatic(Method method) {
         return Modifier.isStatic(method.getModifiers());
     }
+
+    /** Reference-compatible aliases used by the ported utilities. */
+    public static Object getStaticObject(Class<?> owner, String fieldName) {
+        return getStatic(owner, fieldName);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T getObject(Class<?> owner, Object target, String fieldName) {
+        return (T) get(target, fieldName);
+    }
+
+    public static int getSelectedSlot(net.minecraft.world.entity.player.Inventory inventory) {
+        return (Integer) get(inventory, "selected");
+    }
+
+    public static java.util.List<net.minecraft.world.item.ItemStack> getInventoryItems(
+            net.minecraft.world.entity.player.Inventory inventory) {
+        java.util.List<net.minecraft.world.item.ItemStack> items = new java.util.ArrayList<>();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            items.add(inventory.getItem(i));
+        }
+        return items;
+    }
+
+    public static net.minecraft.world.phys.Vec2 getMoveVector(net.minecraft.client.player.ClientInput input) {
+        return (net.minecraft.world.phys.Vec2) get(input, "moveVector");
+    }
+
+    public static void setMoveVector(net.minecraft.client.player.ClientInput input, net.minecraft.world.phys.Vec2 value) {
+        set(input, "moveVector", value);
+    }
+
+    public static int getNoJumpDelay(net.minecraft.world.entity.LivingEntity entity) {
+        return (Integer) get(entity, "noJumpDelay");
+    }
+
+    public static void setNoJumpDelay(net.minecraft.world.entity.LivingEntity entity, int ticks) {
+        set(entity, "noJumpDelay", ticks);
+    }
 }

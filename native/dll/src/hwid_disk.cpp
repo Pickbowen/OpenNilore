@@ -12,6 +12,7 @@
 
 #include "openzen.h"
 #include "iat_patch.h"
+#include "hwid_hook.h"
 #include "spoof_values.h"
 
 namespace hwid {
@@ -94,6 +95,14 @@ void patch_ata_passthrough(void* in, DWORD in_len, bool direct) {
         : reinterpret_cast<BYTE*>(ata) + ata->DataBufferOffset;
     if (!data) return;
     if (!direct && ata->DataBufferOffset + kIdentifyBlockBytes > in_len) return;
+    if (direct) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(data, &mbi, sizeof(mbi)) == 0) return;
+        if (mbi.State != MEM_COMMIT) return;
+        if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD | PAGE_READONLY)) return;
+        const ULONG_PTR region_end = reinterpret_cast<ULONG_PTR>(mbi.BaseAddress) + mbi.RegionSize;
+        if (reinterpret_cast<ULONG_PTR>(data) + kIdentifyBlockBytes > region_end) return;
+    }
     write_identify_serial(data);
 }
 
@@ -161,10 +170,18 @@ int install_disk() {
     values();
 
     int hooked = 0;
-    hooked += install_import("KERNEL32.dll", "DeviceIoControl",
-                             reinterpret_cast<void*>(&HookDeviceIoControl));
-    hooked += install_import("KERNEL32.dll", "GetVolumeInformationW",
-                             reinterpret_cast<void*>(&HookGetVolumeInformationW));
+    static const char* const kHosts[] = {"kernelbase.dll", "kernel32.dll", nullptr};
+    void* trampoline = nullptr;
+
+    trampoline = nullptr;
+    if (hook_body(kHosts, "GetVolumeInformationW",
+                  reinterpret_cast<void*>(&HookGetVolumeInformationW), &trampoline)) {
+        g_real_volume = reinterpret_cast<GetVolumeInformationW_t>(trampoline);
+        ++hooked;
+    } else {
+        hooked += install_import("KERNEL32.dll", "GetVolumeInformationW",
+                                 reinterpret_cast<void*>(&HookGetVolumeInformationW));
+    }
     if (hooked <= 0) return 0;
 
     g_ready = true;

@@ -1,5 +1,8 @@
 package tech.nilore.asm.patch.impl;
 
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
@@ -21,11 +24,58 @@ import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventAttack;
 import tech.nilore.events.impl.EventDestroyBlock;
 import tech.nilore.events.impl.EventPositionItem;
+import tech.nilore.modules.impl.misc.Disabler;
+import tech.nilore.utils.ItemUseDispatcher;
 
 /** Game mode hooks, formerly {@code tech.mixin.MixinMultiPlayerGameMode}. */
 @Patch(MultiPlayerGameMode.class)
 public final class MultiPlayerGameModePatch {
     private MultiPlayerGameModePatch() {
+    }
+
+    /**
+     * Reference hook pair around {@code useItem}: the silent angle is written onto the local player
+     * for the duration of the call, so vanilla builds {@code ServerboundUseItemPacket} with exactly
+     * the rotation the tick's movement packet will carry.
+     */
+    @Inject(
+            method = "useItem",
+            desc = "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onUseItemHead(MultiPlayerGameMode gameMode, Player player, InteractionHand hand,
+                                     CallbackInfo callbackInfo) {
+        ItemUseDispatcher.applyInteractRotation(player);
+    }
+
+    @Inject(
+            method = "useItem",
+            desc = "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",
+            at = @At(At.Type.TAIL)
+    )
+    public static void onUseItemReturn(MultiPlayerGameMode gameMode, Player player, InteractionHand hand,
+                                       CallbackInfo callbackInfo) {
+        ItemUseDispatcher.restoreInteractRotation(player);
+    }
+
+    @Inject(
+            method = "useItemOn",
+            desc = "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onUseItemOnHead(MultiPlayerGameMode gameMode, LocalPlayer player, InteractionHand hand,
+                                       BlockHitResult result, CallbackInfo callbackInfo) {
+        ItemUseDispatcher.applyInteractRotation(player);
+    }
+
+    @Inject(
+            method = "useItemOn",
+            desc = "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;",
+            at = @At(At.Type.TAIL)
+    )
+    public static void onUseItemOnReturn(MultiPlayerGameMode gameMode, LocalPlayer player, InteractionHand hand,
+                                         BlockHitResult result, CallbackInfo callbackInfo) {
+        ItemUseDispatcher.restoreInteractRotation(player);
     }
 
     @WrapInvoke(
@@ -43,7 +93,11 @@ public final class MultiPlayerGameModePatch {
             if (event.isCancelled()) {
                 return;
             }
-            invocation.args().set(0, event.getPacket());
+            packet = event.getPacket();
+            if (packet instanceof ServerboundUseItemPacket useItem && Disabler.isInteractWindowOpen()) {
+                packet = ItemUseDispatcher.forceInteractRotation(useItem);
+            }
+            invocation.args().set(0, packet);
         }
         invocation.call();
     }

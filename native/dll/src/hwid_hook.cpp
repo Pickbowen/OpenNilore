@@ -18,6 +18,30 @@
 
 namespace hwid {
 
+bool hook_body(const char* const* hosts, const char* name, void* hook, void** original) {
+    for (int i = 0; hosts && hosts[i]; ++i) {
+        HMODULE mod = GetModuleHandleA(hosts[i]);
+        if (!mod) continue;
+        void* target = reinterpret_cast<void*>(GetProcAddress(mod, name));
+        if (!target) continue;
+        if (ntguard::hook(target, hook, original)) {
+            openzen::log::info("body hook (ntdll relay) on %s!%s", hosts[i], name);
+            return true;
+        }
+    }
+    for (int i = 0; hosts && hosts[i]; ++i) {
+        HMODULE mod = GetModuleHandleA(hosts[i]);
+        if (!mod) continue;
+        void* target = reinterpret_cast<void*>(GetProcAddress(mod, name));
+        if (!target) continue;
+        if (install_inline_hook(target, hook, original)) {
+            openzen::log::info("body hook (inline) on %s!%s", hosts[i], name);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Number of IAT slots patched (for logging / verification).
 std::atomic<LONG> g_patch_count{0};
 
@@ -219,34 +243,8 @@ RegQueryValueExW_t real_reg_query() {
 // function then reads as an ordinary kernel32 -> ntdll jump, and a VirtualQuery
 // sweep finds no private executable page.
 bool hook_registry_body(const char* name, void* hook, void** original) {
-    const char* const hosts[] = {"kernelbase.dll", "advapi32.dll"};
-
-    for (const char* host : hosts) {
-        HMODULE mod = GetModuleHandleA(host);
-        if (!mod) continue;
-        void* target = reinterpret_cast<void*>(GetProcAddress(mod, name));
-        if (!target) continue;
-        if (ntguard::hook(target, hook, original)) {
-            openzen::log::info("HWID reg spoof: ntdll-relay hook on %s!%s (%p)",
-                               host, name, target);
-            return true;
-        }
-    }
-
-    // Second choice: a plain inline hook. It still covers self-resolving
-    // callers, at the cost of a private trampoline page.
-    for (const char* host : hosts) {
-        HMODULE mod = GetModuleHandleA(host);
-        if (!mod) continue;
-        void* target = reinterpret_cast<void*>(GetProcAddress(mod, name));
-        if (!target) continue;
-        if (install_inline_hook(target, hook, original)) {
-            openzen::log::info("HWID reg spoof: inline hook on %s!%s (%p), "
-                               "private trampoline", host, name, target);
-            return true;
-        }
-    }
-    return false;
+    static const char* const kHosts[] = {"kernelbase.dll", "advapi32.dll", nullptr};
+    return hook_body(kHosts, name, hook, original);
 }
 
 } // namespace

@@ -10,6 +10,8 @@ public class EventMoveInput implements Event {
    private boolean jump;
    private boolean sneak;
    private double sneakSlowDownMultiplier;
+   private boolean sprint;
+   private boolean modified;
 
    public float getForward() {
       return this.forward;
@@ -45,6 +47,36 @@ public class EventMoveInput implements Event {
 
    public void setSneak(boolean sneak) {
       this.sneak = sneak;
+   }
+
+   /**
+    * Sprint flag of the rebuilt {@code Input}.
+    *
+    * <p>Reference parity: {@code ForwardEvent.setSprint} drives {@code Input.sprint()}, not
+    * {@code KeyMapping}. Forcing the key down instead re-arms the player's own sprint restart each
+    * tick and desyncs {@code START/STOP_SPRINTING} from the actual sprint state.</p>
+    */
+   public boolean isSprint() {
+      return this.sprint;
+   }
+
+   public void setSprint(boolean sprint) {
+      this.sprint = sprint;
+   }
+
+   /**
+    * Set when a listener replaced the whole input vector.
+    *
+    * <p>Reference parity: {@code ForwardEvent.setModified(true)} is what stops the silent move-fix
+    * from recomputing the keys afterwards. Without it a rewritten vector whose values happen to
+    * match the raw keys is still treated as untouched and gets rotated by the module pass.</p>
+    */
+   public boolean isModified() {
+      return this.modified;
+   }
+
+   public void setModified(boolean modified) {
+      this.modified = modified;
    }
 
    public void setSneakSlowDownMultiplier(double sneakSlowDownMultiplier) {

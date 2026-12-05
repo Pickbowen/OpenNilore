@@ -8,6 +8,8 @@ import tech.nilore.exceptions.NoSuchModuleException;
 import tech.nilore.modules.impl.combat.AntiBots;
 import tech.nilore.modules.impl.combat.AttackCrystal;
 import tech.nilore.modules.impl.combat.Aura;
+import tech.nilore.modules.impl.combat.AimAssist;
+import tech.nilore.modules.impl.combat.TriggerBot;
 import tech.nilore.modules.impl.combat.AutoHeal;
 import tech.nilore.modules.impl.combat.AutoThrow;
 import tech.nilore.modules.impl.combat.AutoClicker;
@@ -41,6 +43,13 @@ import tech.nilore.modules.impl.render.TargetHud;
 import tech.nilore.modules.impl.render.TimeChanger;
 import tech.nilore.modules.impl.render.ViewClip;
 import tech.nilore.modules.impl.render.Watermark;
+import tech.nilore.modules.impl.render.visuals.Aurora;
+import tech.nilore.modules.impl.render.visuals.EntityLightsModule;
+import tech.nilore.modules.impl.render.visuals.EntityTrails;
+import tech.nilore.modules.impl.render.visuals.HandOrbits;
+import tech.nilore.modules.impl.render.visuals.Motes;
+import tech.nilore.modules.impl.render.visuals.RealisticRain;
+import tech.nilore.modules.impl.render.visuals.WetGround;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -70,12 +79,21 @@ public class ModuleManager {
    private void initModules() {
       this.registerModule(
          new Aura(),
+         new TriggerBot(),
+         new AimAssist(),
          new AutoHeal(),
          new Criticals(),
          new AutoThrow(),
          new MidPearl(),
          new Animations(),
          new Atmosphere(),
+         new WetGround(),
+         new EntityLightsModule(),
+         new Motes(),
+         new EntityTrails(),
+         new RealisticRain(),
+         new Aurora(),
+         new HandOrbits(),
          new PearlPrediction(),
          new GhostHand(),
          new HUD(),
@@ -84,6 +102,7 @@ public class ModuleManager {
          new ChestStealer(),
          new InventoryCleaner(),
          new Scaffold(),
+         new NoSlow(),
          new AntiBots(),
          new Sprint(),
          new ChestESP(),

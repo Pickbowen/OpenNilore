@@ -13,6 +13,7 @@ public final class NiloreClientSetup {
       modEventBus.addListener(NiloreClientSetup::onConfigureMainRenderTarget);
       modEventBus.addListener(EspRenderTypes::registerPipelines);
       Render3DUtils.register();
+      tech.nilore.visuals.WorldVisuals.install();
    }
 
    private static void onConfigureMainRenderTarget(ConfigureMainRenderTargetEvent event) {

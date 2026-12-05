@@ -17,16 +17,20 @@ import tech.nilore.asm.patch.impl.ClientLevelPatch;
 import tech.nilore.asm.patch.impl.ClientPacketListenerPatch;
 import tech.nilore.asm.patch.impl.CommandSuggestionsPatch;
 import tech.nilore.asm.patch.impl.ConnectionPatch;
+import tech.nilore.asm.patch.impl.DamageVisualPatch;
 import tech.nilore.asm.patch.impl.EntityPatch;
 import tech.nilore.asm.patch.impl.EntityRendererPatch;
 import tech.nilore.asm.patch.impl.FontPatch;
 import tech.nilore.asm.patch.impl.GameRendererPatch;
 import tech.nilore.asm.patch.impl.GuiGraphicsPatch;
 import tech.nilore.asm.patch.impl.GuiPatch;
+import tech.nilore.asm.patch.impl.HandContoursPatch;
+import tech.nilore.asm.patch.impl.HandOrbitPatch;
 import tech.nilore.asm.patch.impl.ItemInHandRendererPatch;
 import tech.nilore.asm.patch.impl.ItemPatch;
 import tech.nilore.asm.patch.impl.KeyboardHandlerPatch;
 import tech.nilore.asm.patch.impl.KeyboardInputPatch;
+import tech.nilore.asm.patch.impl.LevelRendererPatch;
 import tech.nilore.asm.patch.impl.LivingEntityPatch;
 import tech.nilore.asm.patch.impl.LivingEntityRendererPatch;
 import tech.nilore.asm.patch.impl.LocalPlayerPatch;
@@ -39,28 +43,22 @@ import tech.nilore.asm.patch.impl.PlayerPatch;
 import tech.nilore.asm.patch.impl.PlayerTabOverlayPatch;
 import tech.nilore.asm.patch.impl.ProjectileUtilPatch;
 import tech.nilore.asm.patch.impl.TimerPatch;
+import tech.nilore.asm.patch.impl.WeatherEffectRendererPatch;
 import tech.nilore.asm.patch.loader.PatchAgent;
 import tech.nilore.asm.patch.loader.PatchClassFileTransformer;
 import tech.nilore.asm.patch.loader.PatchRegistry;
+import tech.nilore.asm.patch.loader.PatchRewriter;
 
-/**
- * Entry point of the self-developed bytecode patch framework.
- *
- * <p>{@link #install()} is called once from the mod constructor. It registers every patch, attaches
- * the transformer to the JVM's {@link Instrumentation} handle published by {@link PatchAgent}, and
- * retransforms the targets that were already loaded before the mod initialised. Targets that load
- * later are rewritten inline by {@link PatchClassFileTransformer}.</p>
- */
 public final class PatchBootstrap {
     private static final Logger LOGGER = LoggerFactory.getLogger("Nilore/Patch");
 
-    private static volatile boolean installed;
-    private static volatile PatchClassFileTransformer transformer;
+    private static volatile boolean installedLegacy;
+    private static volatile boolean installedJvmti;
+    private static volatile PatchRewriter transformer;
 
     private PatchBootstrap() {
     }
 
-    /** Registers all patch classes. Idempotent. */
     public static synchronized void registerAll() {
         PatchRegistry.register(AbstractClientPlayerPatch.class);
         PatchRegistry.register(BiomePatch.class);
@@ -71,16 +69,20 @@ public final class PatchBootstrap {
         PatchRegistry.register(ClientLevelPatch.class);
         PatchRegistry.register(ClientPacketListenerPatch.class);
         PatchRegistry.register(ConnectionPatch.class);
+        PatchRegistry.register(DamageVisualPatch.class);
         PatchRegistry.register(EntityPatch.class);
         PatchRegistry.register(EntityRendererPatch.class);
         PatchRegistry.register(FontPatch.class);
         PatchRegistry.register(GameRendererPatch.class);
         PatchRegistry.register(GuiGraphicsPatch.class);
         PatchRegistry.register(GuiPatch.class);
+        PatchRegistry.register(HandContoursPatch.class);
+        PatchRegistry.register(HandOrbitPatch.class);
         PatchRegistry.register(ItemInHandRendererPatch.class);
         PatchRegistry.register(ItemPatch.class);
         PatchRegistry.register(KeyboardHandlerPatch.class);
         PatchRegistry.register(KeyboardInputPatch.class);
+        PatchRegistry.register(LevelRendererPatch.class);
         PatchRegistry.register(LivingEntityPatch.class);
         PatchRegistry.register(LivingEntityRendererPatch.class);
         PatchRegistry.register(LocalPlayerPatch.class);
@@ -93,15 +95,11 @@ public final class PatchBootstrap {
         PatchRegistry.register(PlayerTabOverlayPatch.class);
         PatchRegistry.register(ProjectileUtilPatch.class);
         PatchRegistry.register(TimerPatch.class);
+        PatchRegistry.register(WeatherEffectRendererPatch.class);
     }
 
-    /**
-     * Installs the transformer and patches everything that is already loaded.
-     *
-     * @return {@code true} when the transformer is live
-     */
     public static synchronized boolean install() {
-        if (installed) {
+        if (installedLegacy) {
             return true;
         }
         registerAll();
@@ -148,9 +146,8 @@ public final class PatchBootstrap {
                 LOGGER.error("Retransform of {} failed for patch {}", targetName, patch.getSimpleName(), throwable);
             }
         }
-        installed = true;
-        LOGGER.info("Patch framework ready: {} patch class(es), {} retransformed now, {} waiting for class load, {} failed",
-                PatchRegistry.getPatches().size(), applied, pending.size(), failed);
+        installedLegacy = true;
+        LOGGER.info("Patch framework ready: {} patch class(es), {} retransformed now, {} waiting for class load, {} failed",                PatchRegistry.getPatches().size(), applied, pending.size(), failed);
         if (!pending.isEmpty()) {
             LOGGER.info("Patches waiting for class load: {}", pending);
         }
@@ -162,14 +159,73 @@ public final class PatchBootstrap {
     }
 
     public static boolean isInstalled() {
-        return installed;
+        return installedLegacy || installedJvmti;
     }
 
-    public static PatchClassFileTransformer transformer() {
+    public static synchronized boolean installJvmti() {
+        if (installedJvmti) {
+            return true;
+        }
+        registerAll();
+        prewarm();
+        transformer = new PatchRewriter();
+        installedJvmti = true;
+        LOGGER.info("Patch framework ready (JVMTI-driven): {} patch class(es), {} target(s)",
+                PatchRegistry.getPatches().size(), transformer.targetNames().size());
+        return true;
+    }
+
+    private static void prewarm() {
+        Class<?>[] pipeline = {
+                org.objectweb.asm.ClassReader.class,
+                org.objectweb.asm.ClassWriter.class,
+                org.objectweb.asm.Type.class,
+                org.objectweb.asm.tree.ClassNode.class,
+                org.objectweb.asm.tree.MethodNode.class,
+                org.objectweb.asm.tree.InsnList.class,
+                org.objectweb.asm.tree.AbstractInsnNode.class,
+                org.objectweb.asm.tree.InsnNode.class,
+                org.objectweb.asm.tree.VarInsnNode.class,
+                org.objectweb.asm.tree.FieldInsnNode.class,
+                org.objectweb.asm.tree.MethodInsnNode.class,
+                org.objectweb.asm.tree.JumpInsnNode.class,
+                org.objectweb.asm.tree.LabelNode.class,
+                org.objectweb.asm.tree.LdcInsnNode.class,
+                org.objectweb.asm.tree.TypeInsnNode.class,
+                org.objectweb.asm.tree.IntInsnNode.class,
+                org.objectweb.asm.tree.FrameNode.class,
+                org.objectweb.asm.tree.TryCatchBlockNode.class,
+                org.objectweb.asm.Handle.class,
+                org.objectweb.asm.ConstantDynamic.class,
+                tech.nilore.asm.patch.loader.PatchTransformer.class,
+                tech.nilore.asm.patch.loader.PatchReport.class,
+                tech.nilore.asm.patch.loader.PatchClassWriter.class,
+        };
+        for (Class<?> type : pipeline) {
+            try {
+                Class.forName(type.getName(), true, type.getClassLoader());
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static byte[] transform(String internalName, byte[] bytes) {
+        PatchRewriter local = transformer;
+        if (local == null) {
+            return null;
+        }
+        return local.rewrite(PatchBootstrap.class.getClassLoader(), internalName, bytes);
+    }
+
+    public static String[] targetInternalNames() {
+        List<String> names = new ArrayList<>(PatchRegistry.byTarget().keySet());
+        return names.toArray(new String[0]);
+    }
+
+    public static PatchRewriter transformer() {
         return transformer;
     }
 
-    /** Convenience for diagnostics: the target class names this framework will rewrite. */
     public static List<String> targetNames() {
         List<String> names = new ArrayList<>();
         for (Class<?> patch : PatchRegistry.getPatches()) {

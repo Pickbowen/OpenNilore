@@ -40,4 +40,13 @@ int install();
 // True if install() succeeded and the hook is currently live.
 bool active();
 
+// Hooks the body of an exported API so a caller that resolves it itself (PEB
+// walk + export hash, no import table involved) also sees the fake.
+//
+// `hosts` is a NULL-terminated list of modules to try in order; the first entry
+// that exports `name` is used. The ntdll relay is preferred and an inline hook is
+// the fallback. Returns false when neither could be installed, in which case the
+// caller should fall back to an import-table patch.
+bool hook_body(const char* const* hosts, const char* name, void* hook, void** original);
+
 } // namespace hwid

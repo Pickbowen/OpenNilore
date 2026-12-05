@@ -34,9 +34,12 @@ import tech.nilore.asm.patch.access.Access;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventClick;
+import tech.nilore.events.impl.EventKey;
 import tech.nilore.events.impl.EventMoveInput;
 import tech.nilore.events.impl.EventRender;
 import tech.nilore.events.impl.EventRender2D;
+import tech.nilore.events.impl.EventClientTick;
+import tech.nilore.events.impl.EventDisableRotation;
 import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.events.impl.EventSlowdown;
 import tech.nilore.events.impl.EventUpdateFoV;
@@ -54,14 +57,21 @@ import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.PlayerUtils;
 
 import tech.nilore.utils.RenderUtils;
+import tech.nilore.utils.PlayerMoveSimulator;
 import tech.nilore.utils.RayTraceUtils;
 import tech.nilore.utils.Vector2f;
+import tech.nilore.utils.ItemScoreUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
+import tech.nilore.utils.scaffold.InteractionStateFlags;
 import tech.nilore.utils.network.ServerPacketManager;
 import tech.nilore.utils.renderer.Fonts;
 import tech.nilore.utils.renderer.text.CustomTextRenderer;
 import tech.nilore.utils.rotation.Rotation;
+import tech.nilore.utils.rotation.RotationManager;
 import tech.nilore.utils.scaffold.BlockData;
+import tech.nilore.utils.scaffold.BlockLookUtils;
+import tech.nilore.utils.scaffold.FaceSolver;
+import tech.nilore.utils.scaffold.ScaffoldRotationHelper;
 import tech.nilore.utils.scaffold.ScaffoldRotationUtils;
 import tech.nilore.utils.scaffold.SlotData;
 import tech.nilore.utils.scaffold.SlotUtils;
@@ -76,6 +86,7 @@ import tech.nilore.values.impl.ModeValue;
    category = Category.MOVEMENT
 )
 public class Scaffold extends Module {
+   private static final int PRIORITY_SCAFFOLD = 5;
    private static final int MARK_SIDE_COLOR = 0x46FFFFFF;
    private static final int MARK_LINE_COLOR = 0x96FFFFFF;
 
@@ -105,7 +116,7 @@ public class Scaffold extends Module {
       .build()
       .getBooleanValue();
    public final BooleanValue noUpTelly = ValueBuilder.create(this, "No Uptelly")
-      .setDefaultBooleanValue(false)
+      .setDefaultBooleanValue(true)
       .setVisibility(() -> this.mode.isCurrentMode("Telly"))
       .build()
       .getBooleanValue();
@@ -115,7 +126,7 @@ public class Scaffold extends Module {
       .build()
       .getBooleanValue();
    public final BooleanValue smoothed = ValueBuilder.create(this, "Heypixel UpTelly")
-      .setDefaultBooleanValue(false)
+      .setDefaultBooleanValue(true)
       .setVisibility(() -> this.mode.isCurrentMode("Telly"))
       .build()
       .getBooleanValue();
@@ -236,7 +247,6 @@ public class Scaffold extends Module {
    private int offGroundTicks;
    private double lastPitchDiff = Double.MIN_VALUE;
    private double lastPlacePitchDiff = Double.MIN_VALUE;
-   private String jumpDelayField = "noJumpDelay";
 
    @Override
    public void onEnable() {
@@ -247,7 +257,7 @@ public class Scaffold extends Module {
       }
 
       if (this.blockFly.getCurrentValue()) {
-         ServerPacketManager.performAction();
+         ServerPacketManager.setActive(true);
       }
 
       this.boxExpand = ScaffoldRotationUtils.nextDouble(0.1, 0.2);
@@ -292,7 +302,10 @@ public class Scaffold extends Module {
 
    @EventTarget
    public void onFoV(EventUpdateFoV event) {
-      if (this.keepFoV.getCurrentValue() && MoveUtils.isMoving()) {
+      // Reference gate: forward without backward. Matching it keeps the FoV sweep identical to the
+      // angle the module actually claims, instead of also firing while strafing or backing up.
+      boolean forwardOnly = mc.options.keyUp.isDown() && !mc.options.keyDown.isDown();
+      if (this.keepFoV.getCurrentValue() && forwardOnly) {
          event.setFov(this.fovValue.getCurrentValue() + PlayerUtils.getMoveSpeedEffectAmplifier() * 0.13F);
       }
    }
@@ -389,6 +402,10 @@ public class Scaffold extends Module {
       }
 
       this.setSuffix(this.mode.getCurrentMode());
+      float rawForward = event.getForward();
+      float rawStrafe = event.getStrafe();
+      boolean directional = (rawForward > 0.0F) != (rawForward < 0.0F) || (rawStrafe > 0.0F) != (rawStrafe < 0.0F);
+      int threshold = this.smoothed.getCurrentValue() && this.safeMode.getCurrentValue() && !this.testOnGround.getCurrentValue() ? 1 : 0;
       if (this.blockSlot != null
          && !this.blockSlot.check()
          && mc.player.onGround()
@@ -398,7 +415,8 @@ public class Scaffold extends Module {
          && !mc.player.isInLava()
          && !event.isJump()
          && this.mode.isCurrentMode("Telly")
-         && (event.getForward() != 0.0F || event.getStrafe() != 0.0F)) {
+         && directional
+         && tech.nilore.utils.MovementUtils.countData > threshold) {
          switch (this.jumpMode.getCurrentMode()) {
             case "None" -> {
             }
@@ -440,32 +458,37 @@ public class Scaffold extends Module {
          return;
       }
 
-      Vec2 vector = (Vec2)Access.get(mc.player.input, "moveVector");
+      Vec2 vector = Access.getMoveVector(mc.player.input);
       if (vector != null) {
-         Access.set(mc.player.input, "moveVector", vector.scale(0.2F));
+         Access.setMoveVector(mc.player.input, vector.scale(0.2F));
       }
    }
 
    private Rotation getBRot(boolean forceRotation) {
+      // Seeded with the angle the server currently holds, exactly like the reference: the candidate is
+      // the smallest deviation from that angle, so the packet stays continuous instead of jumping from
+      // the local view to the block face.
+      Rotation server = this.getServerRotation();
+      float baseYaw = server.getYaw();
+      float basePitch = server.getPitch();
       Rotation rotation = this.blockData != null
-         ? ScaffoldRotationUtils.getClosestToBlockFace(this.blockData.pos(), this.blockData.facing(), this.getServerRotation().getYaw(), this.getServerRotation().getPitch())
+         ? FaceSolver.computeRotation(this.blockData.pos(), this.blockData.facing(), baseYaw, basePitch)
          : null;
       if (rotation == null) {
-         if (ScaffoldRotationUtils.normalizeYawDiff(mc.player.getYRot() + 100.0F, this.getServerRotation().getYaw())
-            < ScaffoldRotationUtils.normalizeYawDiff(mc.player.getYRot() - 100.0F, this.getServerRotation().getYaw())) {
-            rotation = new Rotation(mc.player.getYRot() + 100.0F, this.getServerRotation().getPitch());
-         } else {
-            rotation = new Rotation(mc.player.getYRot() - 100.0F, this.getServerRotation().getPitch());
-         }
+         float plus = mc.player.getYRot() + 100.0F;
+         float minus = mc.player.getYRot() - 100.0F;
+         rotation = ScaffoldRotationUtils.normalizeYawDiff(plus, baseYaw) < ScaffoldRotationUtils.normalizeYawDiff(minus, baseYaw)
+            ? new Rotation(plus, basePitch)
+            : new Rotation(minus, basePitch);
       }
 
       if (MovementFreezeManager.active) {
          return this.blockData == null
             ? rotation
-            : ScaffoldRotationUtils.getClosestToBlockFace(this.blockData.pos(), this.blockData.facing(), this.getServerRotation().getYaw(), this.getServerRotation().getPitch());
+            : FaceSolver.computeRotation(this.blockData.pos(), this.blockData.facing(), baseYaw, basePitch);
       }
 
-      double diff = ScaffoldRotationUtils.yawDiffDirectly(rotation.getYaw(), this.getServerRotation().getYaw());
+      double diff = ScaffoldRotationUtils.yawDiffDirectly(rotation.getYaw(), baseYaw);
       if (this.mode.isCurrentMode("Telly")) {
          if (mc.options.keyJump.isDown() && this.noUpTelly.getCurrentValue()) {
             return rotation;
@@ -494,10 +517,10 @@ public class Scaffold extends Module {
             switch (this.onGroundTicks) {
                case 1:
                   if (!forceRotation) {
-                     rotation.setYaw(this.getServerRotation().getYaw() + ScaffoldRotationUtils.smooth((float)diff, (float)(diff / 2.0)));
+                     rotation.setYaw(baseYaw + ScaffoldRotationUtils.smooth((float)diff, (float)(diff / 2.0)));
                      rotation.setPitch(75.5F);
                   } else if (this.blockData != null) {
-                     rotation = ScaffoldRotationUtils.getClosestToBlockFace(this.blockData.pos(), this.blockData.facing(), mc.player.getYRot(), this.getServerRotation().getPitch());
+                     rotation = ScaffoldRotationUtils.getClosestToBlockFace(this.blockData.pos(), this.blockData.facing(), mc.player.getYRot(), basePitch);
                   }
 
                   this.applyJumpDelay(2);
@@ -513,7 +536,7 @@ public class Scaffold extends Module {
                default -> 50.0F;
             };
             smooth -= ScaffoldRotationUtils.generateRandomFloat(0.001F, 0.005F);
-            rotation.setYaw(this.getServerRotation().getYaw() + ScaffoldRotationUtils.smooth((float)diff, smooth));
+            rotation.setYaw(baseYaw + ScaffoldRotationUtils.smooth((float)diff, smooth));
          }
       }
 
@@ -540,12 +563,25 @@ public class Scaffold extends Module {
          return;
       }
 
-      if (this.rots == null || mc.gameMode == null || !this.canPlace || this.blockSlot == null) {
+      // Place with the angle the move packet will carry. Using this module's own target angle puts the
+      // use-item packet on a rotation the server never receives whenever another module wins the pass.
+      // Reference keeps the angle this module asked for; the arbitration pass normally hands it back
+      // unchanged, and only another module winning the pass can replace it.
+      Rotation active = RotationManager.getCurrentRotation();
+      if (active == null) {
+         active = this.rots == null ? null : new Rotation(this.rots.x, this.rots.y);
+      }
+      if (active == null) {
          return;
       }
 
-      BlockHitResult hitResult = RayTraceUtils.getFacedBlock(this.rots.getX(), this.rots.getY());
-      if (!RayTraceUtils.didHitBlockFace(mc.player, this.rots.getX(), this.rots.getY(), this.blockData.pos(), this.blockData.facing(), true)) {
+      if (mc.gameMode == null || !this.canPlace || this.blockSlot == null) {
+         return;
+      }
+
+      BlockHitResult hitResult = BlockLookUtils.raycastHit(active.getYaw(), active.getPitch());
+      if (!BlockLookUtils.isValid(mc.player, active.getYaw(), active.getPitch(),
+              this.blockData.pos(), this.blockData.facing(), true)) {
          return;
       }
 
@@ -567,6 +603,8 @@ public class Scaffold extends Module {
          if (this.placeCount == 0) {
             PacketUtils.sendPacket(new ServerboundPlayerActionPacket(
                ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND, BlockPos.ZERO, Direction.DOWN));
+            // Reference marks the swap so the rest of the tick knows the offhand now holds the block.
+            InteractionStateFlags.activeValue = true;
          }
       }
 
@@ -577,6 +615,7 @@ public class Scaffold extends Module {
       InteractionResult result = hitResult == null
          ? InteractionResult.FAIL
          : mc.gameMode.useItemOn(mc.player, this.blockSlot.hand(), hitResult);
+      InteractionStateFlags.active = true;
       if (result == InteractionResult.SUCCESS) {
          this.placeCount++;
          this.lastPlacePosition = this.blockData.pos().relative(this.blockData.facing());
@@ -597,15 +636,48 @@ public class Scaffold extends Module {
       event.setCancelled(true);
    }
 
-   @EventTarget(4)
-   public void onRotationApplied(EventRunTicks event) {
-      if (event.getType() != EventType.PRE || mc.player == null || mc.level == null || mc.screen != null || this.rots == null) {
+   /**
+    * Reference behaviour: pressing a hotbar key while holding no block silently swaps the first
+    * usable block of the inventory into that slot, so the hotbar can stay on a weapon and the
+    * scaffold still has material.
+    */
+   @EventTarget
+   public void onKey(EventKey event) {
+      if (!event.isState() || mc.player == null || mc.screen != null) {
+         return;
+      }
+
+      int slot = event.getKey() - 49 + 1;
+      if (slot < 1 || slot > 9) {
+         return;
+      }
+
+      for (int index = 9; index < 45; index++) {
+         ItemStack stack = mc.player.getInventory().getItem(index);
+         if (!stack.isStackable() || !(stack.getItem() instanceof BlockItem blockItem) || !this.isValid(blockItem)) {
+            continue;
+         }
+         if (36 + slot != index) {
+            ItemScoreUtils.clickSlot(index, slot);
+         }
+         return;
+      }
+   }
+
+   /**
+    * Placement runs here, exactly where the reference runs {@code performActionAlt}: the event is
+    * dispatched before {@code handleKeybinds}, so the tick's rotation and the block target decided in
+    * {@code onDisableRotation} are already final.
+    */
+   @EventTarget
+   public void onClientTick(EventClientTick event) {
+      if (mc.player == null || mc.level == null || mc.screen != null || this.rots == null) {
          return;
       }
 
       this.lastPitchDiff = Math.abs(this.rots.getY() - this.serverPitch);
-      if (this.abuseRotation.getCurrentValue()) {
-         this.rotationAbuse(30.0F, this.rots.getX());
+      if (this.abuseRotation.getCurrentValue() && RotationManager.getCurrentRotation() != null) {
+         this.rotationAbuse(30.0F, RotationManager.getCurrentRotation().getYaw());
       }
 
       this.place();
@@ -613,14 +685,14 @@ public class Scaffold extends Module {
       this.serverPitch = this.cleanPitch;
    }
 
-   @EventTarget(4)
+   @EventTarget(0)
    public void onPostTick(EventRunTicks event) {
       if (event.getType() != EventType.POST) {
          return;
       }
 
       if (this.blockFly.getCurrentValue() && ServerPacketManager.count > 16) {
-         ServerPacketManager.setActive();
+         ServerPacketManager.setActiveEx(true);
       }
 
       if (mc.player != null) {
@@ -632,18 +704,25 @@ public class Scaffold extends Module {
             this.onGroundTicks++;
          }
       }
+
+      InteractionStateFlags.active = false;
+      InteractionStateFlags.activeValue = false;
    }
 
    private Rotation getServerRotation() {
-      return new Rotation(this.serverYaw, this.serverPitch);
+      // The angle the server actually holds, not this module's own last target: self-anchoring here
+      // made the baseline drift away from the player's view and every placement chased it.
+      Rotation sent = RotationManager.getServerRotation();
+      return sent == null ? new Rotation(this.serverYaw, this.serverPitch) : sent;
    }
 
-   @EventTarget(3)
-   public void onRotation(EventRunTicks event) {
-      if (event.getType() != EventType.PRE) {
-         return;
-      }
-
+   /**
+    * Reference {@code onDisableRotation}: the angle and the block target are computed inside
+    * {@code RotationManager.updateRotations()}, before the arbitration collects its requests, so the
+    * angle this module asks for is part of the same tick's {@code currentRotation}.
+    */
+   @EventTarget
+   public void onDisableRotation(EventDisableRotation event) {
       this.rots = null;
       if (mc.player == null || mc.level == null || mc.screen != null) {
          return;
@@ -658,6 +737,13 @@ public class Scaffold extends Module {
          }
       }
 
+      // Another module may already own the rotation for this tick. Running the placement anyway would
+      // switch the held slot and fire a use-item on an angle the server is not holding.
+      if (!RotationManager.canOverridePriority(PRIORITY_SCAFFOLD)) {
+         return;
+      }
+
+      BlockLookUtils.performAction();
       RayTraceUtils.updateEyePos();
       this.blockSlot = null;
       if (SlotUtils.isFullBlock(mc.player.getOffhandItem()) && this.isValid(mc.player.getOffhandItem().getItem())) {
@@ -704,9 +790,9 @@ public class Scaffold extends Module {
       } else if (this.mode.isCurrentMode("Snap")) {
          this.canPlace = this.doesNotContainBlock(1);
       } else {
-         this.canPlace = this.offGroundTicks >= this.placeTick.getCurrentValue();
+         this.canPlace = tech.nilore.utils.MovementUtils.countValue >= this.placeTick.getCurrentValue();
          if (this.safeMode.getCurrentValue() && this.testOnGround.getCurrentValue() && !this.canPlace && mc.options.keyJump.isDown()) {
-            this.canPlace = this.onGroundTicks == 1;
+            this.canPlace = tech.nilore.utils.MovementUtils.countData == 1;
          }
       }
 
@@ -714,11 +800,11 @@ public class Scaffold extends Module {
          mc.player.getInventory().setSelectedSlot(this.blockSlot.slot());
       }
 
-      FallingPlayer fallingPlayer = new FallingPlayer(mc.player);
+      PlayerMoveSimulator simulator = new PlayerMoveSimulator(mc.player);
       boolean reachable = true;
-      fallingPlayer.calculate(1);
-      Vec3 nextEyePos = fallingPlayer.getEyePos();
-      fallingPlayer.calculate(1);
+      simulator.onKeyTyped(1);
+      Vec3 nextEyePos = simulator.computePosition();
+      simulator.onKeyTyped(1);
       BlockData placement = this.getBlockData(
          new BlockPos((int)Math.floor(mc.player.getX()), mc.player.blockPosition().getY() - 1, (int)Math.floor(mc.player.getZ())));
       boolean forceRotation = false;
@@ -728,7 +814,7 @@ public class Scaffold extends Module {
          }
 
          double distance = nextEyePos.distanceTo(Vec3.atCenterOf(placement.pos()));
-         if (distance >= (double)this.safeDistance.getCurrentValue() || placement.pos().getY() > fallingPlayer.y) {
+         if (distance >= (double)this.safeDistance.getCurrentValue() || placement.pos().getY() > simulator.getY()) {
             this.canPlace = true;
             reachable = false;
             this.blockData = this.lastBlockData = placement;
@@ -737,7 +823,7 @@ public class Scaffold extends Module {
 
       if (this.blockData != null) {
          AABB box = new AABB(this.blockData.pos()).setMinY(this.blockData.pos().getY() - 1).setMaxY(this.blockData.pos().getY() + 1);
-         if (this.blockData.pos().getY() > fallingPlayer.y && !box.contains(mc.player.position())) {
+         if (this.blockData.pos().getY() > simulator.getY() && !box.contains(mc.player.position())) {
             this.canPlace = true;
             reachable = false;
             this.posY = mc.player.blockPosition().getY() - 1;
@@ -801,6 +887,7 @@ public class Scaffold extends Module {
       }
 
       this.rots = new Vector2f(this.rot.getYaw(), this.rot.getPitch());
+      RotationManager.requestRotationWithMoveFix(this.rot, PRIORITY_SCAFFOLD, tech.nilore.utils.rotation.MoveFixMode.Silent);
       if (mc.player.isSpectator()) {
          this.setEnabled(false);
       }
@@ -1081,6 +1168,9 @@ public class Scaffold extends Module {
       for (int i = 0; i < times; i++) {
          currentYaw += ScaffoldRotationUtils.smooth((float)change, step);
          this.rots.setX(currentYaw);
+         if (RotationManager.currentRotation != null) {
+            RotationManager.currentRotation.setYaw(currentYaw);
+         }
          if (mc.gameMode != null) {
             mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
          }
@@ -1090,14 +1180,10 @@ public class Scaffold extends Module {
    }
 
    private void applyJumpDelay(int ticks) {
-      if (this.jumpDelayField == null || mc.player == null) {
+      if (mc.player == null) {
          return;
       }
 
-      try {
-         Access.set(mc.player, this.jumpDelayField, ticks);
-      } catch (RuntimeException exception) {
-         this.jumpDelayField = "noJumpDelay".equals(this.jumpDelayField) ? "jumpingCooldown" : null;
-      }
+      Access.setNoJumpDelay(mc.player, ticks);
    }
 }

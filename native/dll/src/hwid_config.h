@@ -24,7 +24,7 @@ struct Config {
     // and `net` in particular patches GetAdaptersAddresses - an import the
     // anticheat lists itself - which is the one artifact worth not leaving
     // behind unless MAC spoofing is actually needed.
-    std::wstring surfaces = L"wmi";
+    std::wstring surfaces = L"smbios,net";
     bool force_get_hook = false;   // skip in-place Put, intercept Get directly
     bool verbose = false;          // log every hook decision
 

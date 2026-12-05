@@ -81,6 +81,9 @@ public class Nilore {
       this.eventManager.register(new EntityWatcher());
       NeoForge.EVENT_BUS.register(this.eventWrapper);
       tech.nilore.commands.ClientCommands.register();
+      // Both startup routes construct this class and neither can rely on mod-loader events
+      // (the DLL path never runs NiloreClientSetup), so the world visuals register themselves here.
+      tech.nilore.visuals.WorldVisuals.install();
    }
 
    public static void modRegister() {
@@ -99,7 +102,7 @@ public class Nilore {
       LogUtils.close();
    }
 
-   @EventTarget(0)
+   @EventTarget(4)
    public void onEarlyTick(EventRunTicks e) {
       if (e.getType() == EventType.PRE) {
          TickTimeHelper.update();

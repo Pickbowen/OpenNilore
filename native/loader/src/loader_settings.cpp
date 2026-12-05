@@ -18,7 +18,38 @@ namespace {
 
 QHash<QString, QVariant> g_cache;
 
-// Compute %APPDATA%\OpenNilore\settings.json (respects FOLDERID_RoamingAppData
+// Opaque directory name under %APPDATA%.
+//
+// It used to be "OpenNilore": a folder whose name is a direct, permanent pointer
+// to this client, sitting in the single most commonly enumerated directory on a
+// Windows profile. Anti-cheat sweeps list %APPDATA% as a matter of course, and
+// unlike the temp files this one survived every session, so it was the most
+// durable artefact the project left on disk.
+constexpr wchar_t kSettingsDir[] = L"6b1e0d4a";
+constexpr wchar_t kLegacyDir[] = L"OpenNilore";
+
+// One-time migration off the branded path, then removal of the old file and (if
+// now empty) the old directory, so nothing named OpenNilore is left behind.
+void migrate_legacy(const QString& base) {
+    const QString current = QString::fromWCharArray(kSettingsDir);
+    const QString legacy = QString::fromWCharArray(kLegacyDir);
+    QDir baseDir(base);
+    if (baseDir.exists(current)) return;
+
+    QDir oldDir(baseDir.filePath(legacy));
+    const QString legacyFile = oldDir.filePath(QStringLiteral("settings.json"));
+    if (!QFile::exists(legacyFile)) return;
+
+    baseDir.mkpath(current);
+    const QString target = baseDir.filePath(current) + QStringLiteral("/settings.json");
+    if (QFile::copy(legacyFile, target)) {
+        QFile::remove(legacyFile);
+        // rmdir only succeeds when the directory is empty: user files are kept.
+        QDir().rmdir(baseDir.filePath(legacy));
+    }
+}
+
+// Compute %APPDATA%\<opaque>\settings.json (respects FOLDERID_RoamingAppData
 // via SHGetKnownFolderPath - not the legacy CSIDL fallback so it works in
 // non-roaming scenarios too).
 QString settings_file() {
@@ -30,10 +61,13 @@ QString settings_file() {
         QString base = QString::fromWCharArray(raw);
         CoTaskMemFree(raw);
         if (base.isEmpty()) return QString();
+
+        migrate_legacy(base);
+
         QDir d(base);
-        if (!d.mkpath(QStringLiteral("OpenNilore"))) return QString();
-        return d.filePath(QStringLiteral("OpenNilore")) +
-               QStringLiteral("/settings.json");
+        const QString name = QString::fromWCharArray(kSettingsDir);
+        if (!d.mkpath(name)) return QString();
+        return d.filePath(name) + QStringLiteral("/settings.json");
     }();
     return path;
 }

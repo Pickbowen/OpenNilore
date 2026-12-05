@@ -35,7 +35,7 @@ public class NameProtect extends Module {
       instance = this;
    }
 
-   @EventTarget(4)
+   @EventTarget(0)
    public void onTick(EventRunTicks event) {
       if (event.getType() == EventType.PRE) {
          this.refresh();

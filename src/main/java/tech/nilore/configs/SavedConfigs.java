@@ -252,6 +252,9 @@ public final class SavedConfigs {
                 }
                 String typeCode = key.substring(0, 1);
                 String valueName = key.substring(separator + 1);
+                if ("Aurora".equalsIgnoreCase(ownerEntry.getKey()) && "Time".equalsIgnoreCase(valueName)) {
+                    continue;
+                }
                 try {
                     Value value = valueManager.getValue(owner, valueName);
                     applyValue(value, typeCode, valueEntry.getValue());

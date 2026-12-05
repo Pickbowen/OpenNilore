@@ -101,6 +101,9 @@ public final class LiveConfig {
                     String ownerName = parts[1];
                     String valueName = parts[2];
                     String raw = parts[3];
+                    if ("Aurora".equalsIgnoreCase(ownerName) && "Time".equalsIgnoreCase(valueName)) {
+                        continue;
+                    }
                     HasValue owner = Nilore.getInstance().getHasValueManager().getHasValue(ownerName);
                     if (owner == null) {
                         continue;

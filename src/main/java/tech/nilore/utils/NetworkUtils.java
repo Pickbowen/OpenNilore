@@ -83,7 +83,7 @@ public class NetworkUtils {
       Minecraft.getInstance().getConnection().send(packet);
    }
 
-   @EventTarget(4)
+   @EventTarget(0)
    public void onGlobalPacket(EventGlobalPacket e) {
       if (e.getPacket() instanceof ClientboundPingPacket
          || e.getPacket() instanceof ClientboundMoveEntityPacket

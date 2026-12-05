@@ -199,7 +199,7 @@ public class HUD extends Module {
       .setVisibility(this.arrayList::getCurrentValue)
       .setMinFloatValue(-100.0F)
       .setMaxFloatValue(100.0F)
-      .setDefaultFloatValue(1.0F)
+      .setDefaultFloatValue(0.0F)
       .setFloatStep(1.0F)
       .build()
       .getFloatValue();
@@ -287,8 +287,10 @@ public class HUD extends Module {
          }
 
          float screenWidth = (float)mc.getWindow().getGuiScaledWidth();
+         // Both edges sit on the screen border at offset 0; the offset is the whole margin, so the
+         // list has no leftover inset of its own.
          float containerRight = screenWidth - this.xOffset.getCurrentValue();
-         float containerLeft = 3.0F + this.xOffset.getCurrentValue();
+         float containerLeft = this.xOffset.getCurrentValue();
          boolean rightAligned = this.arrayListDirection.isCurrentMode("Right");
          float arrayListY = this.yOffset.getCurrentValue();
          float height = 0.0F;
@@ -310,7 +312,7 @@ public class HUD extends Module {
                String displayName = this.getModuleDisplayName(module);
                float stringWidth = font.getWidth(displayName, (double)this.arrayListSize.getCurrentValue());
                float progress = animation.value / 100.0F;
-               float rowWidth = ArrayListRowRenderer.rowWidth(stringWidth);
+               float rowWidth = ArrayListRowRenderer.rowWidth(stringWidth) + (rightAligned ? 1.0F : 0.0F);
                float slide = (1.0F - progress) * stringWidth;
                float rowX = rightAligned ? containerRight - rowWidth + slide : containerLeft - slide;
                float rowY = arrayListY + height;

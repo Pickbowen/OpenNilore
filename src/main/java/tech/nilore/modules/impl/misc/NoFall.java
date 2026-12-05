@@ -69,7 +69,7 @@ public class NoFall extends Module {
       this.boostTicks = 0;
    }
 
-   @EventTarget(0)
+   @EventTarget(4)
    public void onMotion(EventMotion event) {
       if (mc.player == null || mc.isSingleplayer()) {
          return;

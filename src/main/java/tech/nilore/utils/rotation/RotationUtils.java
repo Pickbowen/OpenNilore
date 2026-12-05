@@ -346,6 +346,44 @@ public class RotationUtils {
       }
    }
 
+   /**
+    * Reference {@code BlockLookUtils.isHovered}: does the aim ray reach the box within {@code range}
+    * without a block standing in between.
+    *
+    * <p>Differs from {@link #rayHitsBox} only in the contact test: no 0.05 tolerance is added when
+    * comparing the block hit against the box entry distance. The tolerance exists so a surface graze
+    * still counts for the placement helpers, but on the targeting path it lets a hit land on an
+    * angle the block edge already stopped, which then reads as extra reach.</p>
+    */
+   public static boolean isHovered(float yaw, float pitch, double range, AABB box) {
+      if (mc.player == null || box == null) {
+         return false;
+      }
+
+      Vec3 eye = mc.player.getEyePosition();
+      Vec3 look = getLook(yaw, pitch);
+      if (look.lengthSqr() < 1.0E-12) {
+         return false;
+      }
+
+      Vec3 end = eye.add(look.x * range, look.y * range, look.z * range);
+      java.util.Optional<Vec3> clip = box.clip(eye, end);
+      if (clip.isEmpty()) {
+         return false;
+      }
+
+      double boxDistance = clip.get().distanceTo(eye);
+      if (boxDistance < 0.0 || boxDistance > range) {
+         return false;
+      }
+
+      HitResult blockHit = RayTraceUtil.rayCast(range, 1.0F, false, new Rotation(yaw, pitch));
+      if (blockHit != null && blockHit.getType() == Type.BLOCK) {
+         return blockHit.getLocation().distanceTo(eye) >= boxDistance;
+      }
+      return true;
+   }
+
    public static boolean didHitEntity(float yaw, float pitch, double range, Entity entity) {
       return entity != null && rayHitsBox(yaw, pitch, range, entity.getBoundingBox().inflate(0.05));
    }

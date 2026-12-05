@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.server.network.EventLoopGroupHolder;
 import net.minecraft.util.debugchart.LocalSampleLogger;
@@ -76,12 +77,21 @@ public final class ConnectionPatch {
         if (Disabler.shouldDelay(packet)) {
             return;
         }
+        // A bundle is dispatched once per sub-packet by ClientPacketListener.handleBundlePacket,
+        // which never routes the sub-packets back through genericsFtw. Firing the RECEIVE event for
+        // the bundle container alone leaves every module that matches a concrete packet type blind
+        // (a bundled ClientboundSetEntityMotionPacket is seen as ClientboundBundlePacket and fails
+        // the instanceof). The sub-packet pass lives in ClientPacketListenerPatch instead.
+        if (packet instanceof ClientboundBundlePacket) {
+            invocation.call();
+            return;
+        }
         EventGlobalPacket event = new EventGlobalPacket(EventType.RECEIVE, packet);
         Nilore.getInstance().getEventManager().call(event);
         if (event.isCancelled()) {
             return;
         }
-        if (ServerPacketManager.onPacket(packet)) {
+        if (ServerPacketManager.shouldHandlePacket(packet)) {
             return;
         }
         MovementFreezeManager.handlePacket(packet);

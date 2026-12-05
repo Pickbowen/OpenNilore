@@ -1,16 +1,12 @@
 #include "openzen.h"
 #include "resource.h"
 
+#include <vector>
+
 namespace openzen::jar {
 
 namespace {
 
-// Walk the PE resource directory tree of an in-memory image to find an
-// RT_RCDATA entry by integer ID, without using FindResource / LoadResource.
-// We avoid the Win32 resource APIs here because the DLL may have been
-// manual-mapped: it is not in the loader's module list, so FindResource's
-// internal LdrFindResource_U call against `gSelfModule` cannot find a
-// matching LDR_DATA_TABLE_ENTRY and bails out.
 const void* find_rcdata(HMODULE module_base, WORD id, DWORD& out_size) {
     out_size = 0;
     auto base = reinterpret_cast<BYTE*>(module_base);
@@ -27,7 +23,6 @@ const void* find_rcdata(HMODULE module_base, WORD id, DWORD& out_size) {
             -> PIMAGE_RESOURCE_DIRECTORY_ENTRY {
         auto entry = reinterpret_cast<PIMAGE_RESOURCE_DIRECTORY_ENTRY>(dir + 1);
         WORD total = dir->NumberOfNamedEntries + dir->NumberOfIdEntries;
-        // ID entries follow the named entries.
         for (WORD i = dir->NumberOfNamedEntries; i < total; ++i) {
             auto e = entry + i;
             if (!e->NameIsString && e->Id == wanted_id) return e;
@@ -35,18 +30,15 @@ const void* find_rcdata(HMODULE module_base, WORD id, DWORD& out_size) {
         return nullptr;
     };
 
-    // Level 1: resource type (RT_RCDATA = 10).
     auto root = reinterpret_cast<PIMAGE_RESOURCE_DIRECTORY>(root_base);
     auto type_entry = find_id_child(root, 10);
     if (!type_entry || !type_entry->DataIsDirectory) return nullptr;
 
-    // Level 2: resource name (our integer id).
     auto name_dir = reinterpret_cast<PIMAGE_RESOURCE_DIRECTORY>(
             root_base + type_entry->OffsetToDirectory);
     auto name_entry = find_id_child(name_dir, id);
     if (!name_entry || !name_entry->DataIsDirectory) return nullptr;
 
-    // Level 3: language. Take the first available.
     auto lang_dir = reinterpret_cast<PIMAGE_RESOURCE_DIRECTORY>(
             root_base + name_entry->OffsetToDirectory);
     WORD lang_count = lang_dir->NumberOfNamedEntries + lang_dir->NumberOfIdEntries;
@@ -61,7 +53,21 @@ const void* find_rcdata(HMODULE module_base, WORD id, DWORD& out_size) {
 
 } // namespace
 
-bool write_resource(_In_ WORD id, _In_ const wchar_t* tag, std::wstring& out_path) {
+void random_token(wchar_t* out, int len) {
+    static const wchar_t kChars[] = L"abcdefghijklmnopqrstuvwxyz0123456789";
+    LARGE_INTEGER pc;
+    QueryPerformanceCounter(&pc);
+    unsigned long long seed = static_cast<unsigned long long>(pc.QuadPart)
+            ^ (static_cast<unsigned long long>(GetCurrentProcessId()) << 32)
+            ^ static_cast<unsigned long long>(GetTickCount64());
+    for (int i = 0; i < len; ++i) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        out[i] = kChars[(seed >> 33) % 36];
+    }
+    out[len] = 0;
+}
+
+bool write_resource(_In_ WORD id, _In_ const wchar_t* /*tag*/, std::wstring& out_path) {
     DWORD size = 0;
     const void* data = find_rcdata(g_self_module, id, size);
     if (!data || size == 0) {
@@ -70,16 +76,36 @@ bool write_resource(_In_ WORD id, _In_ const wchar_t* tag, std::wstring& out_pat
     }
 
     wchar_t tmp[MAX_PATH];
-    if (GetTempPathW(MAX_PATH, tmp) == 0) {
-        log::error("GetTempPath failed: %lu", GetLastError());
+    const DWORD tmp_len = GetTempPathW(MAX_PATH, tmp);
+    if (tmp_len == 0 || tmp_len >= MAX_PATH) {
+        log::error("GetTempPath failed or too long: %lu", (unsigned long)tmp_len);
         return false;
     }
 
-    wchar_t path[MAX_PATH];
-    std::swprintf(path, MAX_PATH, L"%s%s-%lu.jar", tmp, tag, GetCurrentProcessId());
+    wchar_t token[17];
+    random_token(token, 16);
 
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
+    wchar_t path[MAX_PATH * 2];
+    const int written_len = std::swprintf(path, sizeof path / sizeof path[0],
+                                          L"%s%s.tmp", tmp, token);
+    if (written_len <= 0 || written_len >= (int)(sizeof path / sizeof path[0])) {
+        log::error("temp path too long");
+        return false;
+    }
+
+    HANDLE file = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        file = CreateFileW(path, GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+                           nullptr);
+        if (file != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) break;
+        random_token(token, 16);
+        if (std::swprintf(path, sizeof path / sizeof path[0], L"%s%s.tmp", tmp, token) <= 0) {
+            break;
+        }
+    }
     if (file == INVALID_HANDLE_VALUE) {
         log::error("CreateFile %ls failed: %lu", path, GetLastError());
         return false;
@@ -90,20 +116,65 @@ bool write_resource(_In_ WORD id, _In_ const wchar_t* tag, std::wstring& out_pat
     CloseHandle(file);
     if (!ok || written != size) {
         log::error("WriteFile %ls failed: %lu", path, GetLastError());
+        DeleteFileW(path);
         return false;
     }
 
     out_path.assign(path);
-    log::info("Extracted %ls (%lu bytes) to %ls", tag, (unsigned long)size, path);
+    log::info("Extracted resource %u (%lu bytes)", (unsigned)id, (unsigned long)size);
     return true;
 }
 
+void delete_silently(const std::wstring& path) {
+    if (path.empty()) return;
+    if (DeleteFileW(path.c_str())) return;
+
+    wchar_t tmp[MAX_PATH];
+    const DWORD tmp_len = GetTempPathW(MAX_PATH, tmp);
+    if (tmp_len == 0 || tmp_len >= MAX_PATH) {
+        log::error("could not unlink %ls and no usable temp dir", path.c_str());
+        return;
+    }
+
+    wchar_t token[17];
+    random_token(token, 16);
+    wchar_t target[MAX_PATH * 2];
+    if (std::swprintf(target, sizeof target / sizeof target[0], L"%s%s.tmp", tmp, token) <= 0) {
+        log::error("could not unlink %ls", path.c_str());
+        return;
+    }
+
+    if (MoveFileExW(path.c_str(), target, MOVEFILE_REPLACE_EXISTING)) return;
+
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size{};
+        if (GetFileSizeEx(file, &size)) {
+            std::vector<char> zeros(64 * 1024, 0);
+            LARGE_INTEGER pos{};
+            pos.QuadPart = 0;
+            SetFilePointerEx(file, pos, nullptr, FILE_BEGIN);
+            for (long long left = size.QuadPart; left > 0; ) {
+                const DWORD chunk = (DWORD)(left < (long long)zeros.size()
+                                            ? left : (long long)zeros.size());
+                DWORD written = 0;
+                if (!WriteFile(file, zeros.data(), chunk, &written, nullptr) || written == 0) break;
+                left -= written;
+            }
+        }
+        CloseHandle(file);
+    }
+    log::error("could not unlink extracted jar %ls", path.c_str());
+}
+
 bool extract_embedded(std::wstring& out_path) {
-    return write_resource(IDR_NILORE_JAR, L"openzen", out_path);
+    return write_resource(IDR_NILORE_JAR, nullptr, out_path);
 }
 
 bool extract_embedded_agent(std::wstring& out_path) {
-    return write_resource(IDR_NILORE_AGENT, L"openzen-agent", out_path);
+    return write_resource(IDR_NILORE_AGENT, nullptr, out_path);
 }
 
 } // namespace openzen::jar

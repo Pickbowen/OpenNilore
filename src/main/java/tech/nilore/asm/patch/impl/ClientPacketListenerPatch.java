@@ -4,6 +4,7 @@ import java.io.IOException;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import tech.nilore.Nilore;
@@ -14,8 +15,11 @@ import tech.nilore.asm.patch.annotation.Slice;
 import tech.nilore.asm.patch.annotation.WrapInvoke;
 import tech.nilore.asm.patch.runtime.CallbackInfo;
 import tech.nilore.asm.patch.runtime.Invocation;
+import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.impl.EventGlobalPacket;
 import tech.nilore.events.impl.EventServerSetPosition;
 import tech.nilore.utils.HttpUtils;
+import tech.nilore.utils.movement.MovementFreezeManager;
 
 /**
  * Login / teleport hooks, formerly {@code tech.mixin.MixinClientPacketListener}.
@@ -46,6 +50,37 @@ public final class ClientPacketListenerPatch {
         Nilore.getInstance().getEventManager().call(event);
         invocation.args().set(0, event.getPacket());
         invocation.call();
+    }
+
+    /**
+     * Per-sub-packet receive pass. Vanilla's {@code handleBundlePacket} walks {@code subPackets()}
+     * and calls {@code Packet#handle} directly, so a bundled packet never reaches
+     * {@code Connection.genericsFtw} and never raises {@code EventGlobalPacket}. Without this the
+     * modules that key on a concrete inbound type — Velocity's knockback detection above all —
+     * silently stop working whenever the server packs its tick into one bundle.
+     *
+     * <p>Only the event is raised, not the hold path: {@code ServerPacketManager} cannot remove a
+     * sub-packet from the bundle, so queueing one would replay it on top of the vanilla dispatch.
+     * The freeze bookkeeping mirrors the non-bundled path.</p>
+     */
+    @Inject(
+            method = "handleBundlePacket",
+            desc = "(Lnet/minecraft/network/protocol/game/ClientboundBundlePacket;)V",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onHandleBundlePacket(ClientPacketListener listener, ClientboundBundlePacket packet,
+                                            CallbackInfo callbackInfo) {
+        if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
+            return;
+        }
+        for (Packet<?> sub : packet.subPackets()) {
+            EventGlobalPacket event = new EventGlobalPacket(EventType.RECEIVE, sub);
+            Nilore.getInstance().getEventManager().call(event);
+            if (event.isCancelled()) {
+                continue;
+            }
+            MovementFreezeManager.handlePacket((Packet<?>) event.getPacket());
+        }
     }
 
     @Inject(

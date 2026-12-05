@@ -3,6 +3,7 @@ package tech.nilore.asm.patch.impl;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;
 import net.neoforged.fml.ModList;
 import net.neoforged.neoforgespi.language.IModFileInfo;
@@ -10,6 +11,7 @@ import net.neoforged.neoforgespi.language.IModInfo;
 import tech.nilore.Nilore;
 import tech.nilore.asm.patch.annotation.At;
 import tech.nilore.asm.patch.annotation.Inject;
+import tech.nilore.asm.patch.annotation.Overwrite;
 import tech.nilore.asm.patch.annotation.Patch;
 import tech.nilore.asm.patch.annotation.Slice;
 import tech.nilore.asm.patch.annotation.WrapInvoke;
@@ -17,11 +19,16 @@ import tech.nilore.asm.patch.runtime.CallbackInfo;
 import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventClick;
+import tech.nilore.events.impl.EventClientTick;
+import tech.nilore.events.impl.EventClientWorld;
 import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.events.impl.EventShutdown;
+import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.modules.impl.render.Glow;
 import tech.nilore.utils.AnimationUtils;
+import tech.nilore.utils.ItemUseDispatcher;
 import tech.nilore.utils.network.ServerPacketManager;
+import tech.nilore.utils.rotation.RotationManager;
 
 /**
  * Tick, shutdown and click hooks, formerly {@code tech.mixin.MixinMinecraft}.
@@ -52,6 +59,8 @@ public final class MinecraftPatch {
             return;
         }
         ServerPacketManager.performActionAlt();
+        // A tick that sends no movement packet must not keep the interaction window open.
+        Disabler.forceCloseInteractWindow();
         Nilore.getInstance().getEventManager().call(new EventRunTicks(EventType.PRE));
     }
 
@@ -66,6 +75,10 @@ public final class MinecraftPatch {
     )
     public static void onBeforeHandleKeybinds(Minecraft minecraft, CallbackInfo callbackInfo) {
         ServerPacketManager.performActionEx();
+        if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
+            return;
+        }
+        Nilore.getInstance().getEventManager().call(new EventClientTick());
     }
 
     @Inject(method = "tick", desc = "()V", at = @At(At.Type.TAIL))
@@ -74,6 +87,54 @@ public final class MinecraftPatch {
             return;
         }
         Nilore.getInstance().getEventManager().call(new EventRunTicks(EventType.POST));
+    }
+
+    /**
+     * World swap hook. {@code updateLevelInEngines(ClientLevel)} is the overload the client runs on
+     * join and on dimension change, so both raise the same event. The two-argument overload it
+     * delegates to is not hooked: it is also the disconnect path, and the one-argument call would
+     * then raise the event twice.
+     *
+     * <p>Every module that keys its per-world state off the client world listens here. The packet
+     * hold is cleared first: a held knockback packet belongs to the old level and replaying it
+     * against the new one feeds it a packet it never asked for.</p>
+     */
+    @Inject(
+            method = "updateLevelInEngines",
+            desc = "(Lnet/minecraft/client/multiplayer/ClientLevel;)V",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onUpdateLevelInEngines(Minecraft minecraft, ClientLevel level, CallbackInfo callbackInfo) {
+        ServerPacketManager.clear();
+        if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
+            return;
+        }
+        Nilore.getInstance().getEventManager().call(new EventClientWorld(level));
+    }
+
+    /**
+     * Rotation pass anchor. The angle for this tick is settled right before the crosshair ray is
+     * cast, so {@code pick} and every consumer of {@code hitResult} this tick see the same view the
+     * interact packet will carry.
+     *
+     * <p>The reference project anchors the same pass on this exact call site
+     * ({@code CoreHooks#beforePick}). Running it from the head of {@code tick} instead let the
+     * crosshair resolve against a view the rotation pass had not produced yet.</p>
+     */
+    @Inject(
+            method = "tick",
+            desc = "()V",
+            at = @At(
+                    value = At.Type.BEFORE_INVOKE,
+                    method = "net/minecraft/client/renderer/GameRenderer/pick",
+                    desc = "(F)V"
+            )
+    )
+    public static void onBeforePick(Minecraft minecraft, CallbackInfo callbackInfo) {
+        if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
+            return;
+        }
+        RotationManager.updateRotations();
     }
 
     @Inject(method = "runTick", desc = "(Z)V", at = @At(At.Type.HEAD))
@@ -124,6 +185,18 @@ public final class MinecraftPatch {
             targetDesc = "()V"
     )
     public static void onHandleKeybindsCall(Minecraft minecraft, Invocation<Minecraft, Void> invocation) throws Exception {
+    }
+
+    /**
+     * The right-click pass is taken over entirely, as in the reference: vanilla's body is replaced
+     * by {@link ItemUseDispatcher#performAction()}. That is what makes the pass cancellable per
+     * click ({@code EventRightClick}) and per hand ({@code EventItemUse}), and it is the only place
+     * where the player's rotation is briefly set to the tick's rotation so the use-item packet and
+     * the movement packet of the same tick carry one identical angle.
+     */
+    @Overwrite(method = "startUseItem", desc = "()V")
+    public static void startUseItem(Minecraft minecraft) {
+        ItemUseDispatcher.performAction();
     }
 
     @Inject(

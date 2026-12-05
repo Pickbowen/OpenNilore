@@ -8,6 +8,7 @@ import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
+import tech.nilore.utils.ItemUseDispatcher;
 import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.Vector2f;
 import tech.nilore.utils.rotation.RotationManager;
@@ -46,7 +47,12 @@ public class AttackCrystal extends Module {
                Vector2f rotations = RotationUtils.getRotations(pTarget);
                mc.getConnection()
                   .send(new PosRot(mc.player.getX(), mc.player.getY(), mc.player.getZ(), rotations.getX(), rotations.getY(), mc.player.onGround(), mc.player.horizontalCollision));
-               PacketUtils.sendSequencedPacket(id -> new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, id, mc.player.getYRot(), mc.player.getXRot()));
+               ItemUseDispatcher.applyInteractRotation(mc.player);
+               try {
+                  PacketUtils.sendSequencedPacket(id -> new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, id, mc.player.getYRot(), mc.player.getXRot()));
+               } finally {
+                  ItemUseDispatcher.restoreInteractRotation(mc.player);
+               }
                float currentYaw = mc.player.getYRot();
                float currentPitch = mc.player.getXRot();
                mc.player.setYRot(rotations.getX());

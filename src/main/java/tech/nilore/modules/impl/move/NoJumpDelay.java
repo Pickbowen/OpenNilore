@@ -18,7 +18,7 @@ public class NoJumpDelay extends Module {
    @EventTarget
    public void onMotion(EventMotion e) {
       if (e.getType() == EventType.PRE) {
-         Access.set(mc.player, "noJumpDelay", 0);
+         Access.setNoJumpDelay(mc.player, 0);
       }
    }
 }

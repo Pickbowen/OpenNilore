@@ -23,7 +23,11 @@ public class CustomTextRenderer {
    private CustomTextRenderer fallback;
 
    public CustomTextRenderer(String name, int size, int textureSize, int oversample, int... ranges) {
-      InputStream in = Resources.open("/assets/nilore/fonts/" + name + ".ttf");
+      this(name, ".ttf", size, textureSize, oversample, ranges);
+   }
+
+   public CustomTextRenderer(String name, String extension, int size, int textureSize, int oversample, int... ranges) {
+      InputStream in = Resources.open("/assets/nilore/fonts/" + name + extension);
       if (in == null) {
          throw new RuntimeException("Font not found: " + name);
       }

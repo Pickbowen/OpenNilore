@@ -7,6 +7,7 @@ import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.utils.InventoryUtils;
+import tech.nilore.utils.ItemUseDispatcher;
 import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.TimeHelper;
 import tech.nilore.values.ValueBuilder;
@@ -56,7 +57,12 @@ public class AutoHeal extends Module {
    public void onMotion(EventMotion e) {
       if (e.getType() == EventType.PRE) {
          if (this.useItem) {
-            PacketUtils.sendSequencedPacket(id -> new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, id, mc.player.getYRot(), mc.player.getXRot()));
+            ItemUseDispatcher.applyInteractRotation(mc.player);
+            try {
+               PacketUtils.sendSequencedPacket(id -> new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, id, mc.player.getYRot(), mc.player.getXRot()));
+            } finally {
+               ItemUseDispatcher.restoreInteractRotation(mc.player);
+            }
             this.useItem = false;
             return;
          }

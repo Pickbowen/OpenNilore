@@ -330,7 +330,7 @@ public class Blink extends Module {
       }
    }
 
-   @EventTarget(4)
+   @EventTarget(0)
    public void onPacket(EventPacket e) {
       if (e.getType() == EventType.SEND && mc.player != null && !e.isCancelled()) {
          if (whitelist.contains(e.getPacket().getClass())) {

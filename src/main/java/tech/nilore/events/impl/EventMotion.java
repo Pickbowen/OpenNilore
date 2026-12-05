@@ -11,11 +11,34 @@ public class EventMotion extends EventCancellable {
    private float yaw;
    private float pitch;
    private boolean onGround;
+   private boolean forceFullPacket;
+   private boolean forceGroundPacket;
 
    public EventMotion(EventType type, float yaw, float pitch) {
       this.type = type;
       this.yaw = yaw;
       this.pitch = pitch;
+   }
+
+   /**
+    * Forces a position+rotation packet even when neither delta trips the vanilla thresholds. Used by
+    * modules that need the server to acknowledge a state (NoFall, Disabler) on a specific tick.
+    */
+   public boolean isForceFullPacket() {
+      return this.forceFullPacket;
+   }
+
+   public void setForceFullPacket(boolean forceFullPacket) {
+      this.forceFullPacket = forceFullPacket;
+   }
+
+   /** Forces an on-ground status packet on a tick where nothing else would be sent. */
+   public boolean isForceGroundPacket() {
+      return this.forceGroundPacket;
+   }
+
+   public void setForceGroundPacket(boolean forceGroundPacket) {
+      this.forceGroundPacket = forceGroundPacket;
    }
 
    public EventType getType() {

@@ -1,6 +1,10 @@
 set(JAR_SOURCE "${CMAKE_SOURCE_DIR}/nilore.jar")
 set(JAR_STAGED "${CMAKE_CURRENT_BINARY_DIR}/nilore.jar")
 
+# ON: no diagnostics, no java.lang.instrument fallback, no RTTI, no agent jar.
+option(OPENZEN_RELEASE "Build the silent, shippable configuration" ON)
+message(STATUS "OpenZen release configuration: ${OPENZEN_RELEASE}")
+
 if(NOT EXISTS ${JAR_SOURCE})
     message(WARNING
         "nilore.jar not found at ${JAR_SOURCE}; "
@@ -28,6 +32,7 @@ endif()
 add_library(OpenZen SHARED
     src/main.cpp
     src/jvm_attach.cpp
+    src/jvmti_bridge.cpp
     src/jar_extract.cpp
     src/class_loader.cpp
     src/diagnostics.cpp
@@ -52,14 +57,32 @@ target_include_directories(OpenZen PRIVATE
 )
 
 # rc.exe needs to find nilore.jar (staged into CMAKE_CURRENT_BINARY_DIR by the
-# configure_file above) when assembling RCDATA from openzen.rc.
+# configure_file above) when assembling RCDATA from openzen.rc. The release macro
+# is passed to the resource compiler too, so the agent jar resource is dropped.
 set_source_files_properties(res/openzen.rc PROPERTIES
     COMPILE_FLAGS "/I\"${CMAKE_CURRENT_BINARY_DIR}\""
 )
 
 target_compile_definitions(OpenZen PRIVATE
     OPENZEN_DLL_EXPORTS
+    # Generator expressions, not CMAKE_BUILD_TYPE: this project is built with the
+    # Visual Studio generator, where CMAKE_BUILD_TYPE is empty and the config is
+    # chosen at build time.
+    $<$<AND:$<BOOL:${OPENZEN_RELEASE}>,$<NOT:$<CONFIG:Debug>>>:OPENZEN_RELEASE=1>
 )
+
+if(OPENZEN_RELEASE)
+    # No RTTI in shippable builds: with it enabled MSVC emits type descriptors
+    # whose literal names (".?AUFakeWbemObject@...@hwid@@") tell a scanner exactly
+    # what this module spoofs. hwid_wmi.cpp replaced its one dynamic_cast with a
+    # vtable check so this is safe.
+    target_compile_options(OpenZen PRIVATE $<$<NOT:$<CONFIG:Debug>>:/GR->)
+    # The resource script needs the same switch, so the agent jar (only used by the
+    # removed fallback) is not embedded.
+    set_source_files_properties(res/openzen.rc PROPERTIES
+        COMPILE_FLAGS "/I\"${CMAKE_CURRENT_BINARY_DIR}\" /DOPENZEN_RELEASE"
+    )
+endif()
 
 set_target_properties(OpenZen PROPERTIES
     OUTPUT_NAME "OpenZen"

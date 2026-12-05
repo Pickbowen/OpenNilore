@@ -3,6 +3,7 @@ package tech.nilore.utils.renderer;
 import tech.nilore.asm.patch.access.Access;
 
 import tech.nilore.utils.ICapabilityTracker;
+import com.mojang.blaze3d.opengl.GlCommandEncoder;
 import com.mojang.blaze3d.opengl.GlDevice;
 import com.mojang.blaze3d.opengl.GlStateManager;
 import com.mojang.blaze3d.opengl.GlTexture;
@@ -503,12 +504,27 @@ public class GL {
       bindPostProcessSampler(slot);
    }
 
+   private static volatile boolean commandEncoderCacheUnavailable;
+
    public static void invalidateRenderCommandEncoderCache() {
-      if (RenderSystem.getDevice() instanceof com.mojang.blaze3d.opengl.GlDevice) {
-         com.mojang.blaze3d.systems.CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
-         if (encoder instanceof com.mojang.blaze3d.opengl.GlCommandEncoder glEncoder) {
-            Access.set(glEncoder, "lastProgram", null);
+      if (commandEncoderCacheUnavailable) {
+         return;
+      }
+      try {
+         GpuDevice device = realDevice(RenderSystem.getDevice());
+         if (!(device instanceof GlDevice glDevice)) {
+            commandEncoderCacheUnavailable = true;
+            return;
          }
+         Object encoder = glDevice.createCommandEncoder();
+         if (!(encoder instanceof GlCommandEncoder glEncoder)) {
+            commandEncoderCacheUnavailable = true;
+            return;
+         }
+         Access.set(glEncoder, "lastProgram", null);
+         Access.set(glEncoder, "lastPipeline", null);
+      } catch (Throwable unsupported) {
+         commandEncoderCacheUnavailable = true;
       }
    }
 

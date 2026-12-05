@@ -55,7 +55,10 @@ public final class EntityPatch {
     )
     public static Vec3 onGetInputVector(Entity entity, float speed, Vec3 movement,
                                         Invocation<Entity, Vec3> invocation) throws Exception {
-        if (Nilore.getInstance() != null && Nilore.getInstance().getEventManager() != null) {
+        // Only the local player's input is rotated: this hook runs for every entity that travels, and
+        // rewriting a mob's input yaw moves it along our aim instead of its own path.
+        if (entity == Minecraft.getInstance().player
+                && Nilore.getInstance() != null && Nilore.getInstance().getEventManager() != null) {
             Object yawArgument = invocation.args().get(2);
             EventStrafe event = new EventStrafe(yawArgument == null ? 0.0F : (Float) yawArgument);
             Nilore.getInstance().getEventManager().call(event);

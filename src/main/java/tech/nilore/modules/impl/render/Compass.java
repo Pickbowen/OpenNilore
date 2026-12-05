@@ -68,7 +68,7 @@ public class Compass extends Module {
       this.renderYaw = Mth.lerp(e.getRenderPartialTicks(), mc.player.yRotO, mc.player.getYRot());
    }
 
-   @EventTarget(4)
+   @EventTarget(0)
    public void onRender2D(EventRender2D e) {
       this.draw(e.getGuiGraphics());
    }

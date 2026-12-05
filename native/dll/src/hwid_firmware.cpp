@@ -10,6 +10,7 @@
 
 #include "openzen.h"
 #include "iat_patch.h"
+#include "hwid_hook.h"
 #include "spoof_values.h"
 
 namespace hwid {
@@ -230,6 +231,15 @@ int install_firmware() {
         if (rebuilt.empty()) return -1;
         g_table.swap(rebuilt);
         g_fields = changed;
+    }
+
+    static const char* const kHosts[] = {"kernelbase.dll", "kernel32.dll", nullptr};
+    void* trampoline = nullptr;
+    if (hook_body(kHosts, "GetSystemFirmwareTable",
+                  reinterpret_cast<void*>(&HookGetSystemFirmwareTable), &trampoline)) {
+        g_real = reinterpret_cast<GetSystemFirmwareTable_t>(trampoline);
+        g_ready = true;
+        return g_fields;
     }
 
     if (install_import("KERNEL32.dll", "GetSystemFirmwareTable",

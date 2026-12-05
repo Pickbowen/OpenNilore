@@ -1,5 +1,6 @@
 package tech.nilore.modules.impl.misc;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
@@ -60,6 +61,18 @@ public class Disabler extends Module {
 
    private static final List<Packet<?>> delayed = new CopyOnWriteArrayList<>();
 
+   /**
+    * Reference {@code activeData}: true while a movement packet must not be rewritten.
+    *
+    * <p>Southside opens it for the duration of one {@code useItem}/{@code useItemOn} call. In this
+    * client the tick's movement packet is written after that call (handleKeybinds runs before
+    * {@code LocalPlayer.sendPosition}), so the window has to stay open until the packet has left —
+    * otherwise `ACA Perfect Rotation` and `ACA Aim Step` still rewrite it and the interaction packet
+    * ends up announcing a different angle than the tick packet (Grim {@code BadPacketsJ}).</p>
+    */
+   private static boolean activeData;
+   private static boolean pendingCloseInteract;
+
    private boolean sprintState;
    private boolean perfectInitialized;
    private boolean teleportRotationPending;
@@ -67,7 +80,7 @@ public class Disabler extends Module {
    private int lastSelectedSlot = -1;
    private float lastYaw;
    private float lastPitch;
-   private float previousYaw;
+   private float factor;
 
    @Override
    public void onEnable() {
@@ -92,7 +105,23 @@ public class Disabler extends Module {
       this.sprintState = false;
       this.lastYaw = 0.0F;
       this.lastPitch = 0.0F;
-      this.previousYaw = 0.0F;
+      this.factor = 0.0F;
+   }
+
+   /** Keeps a yaw packet continuous with the last angle the server acknowledged. */
+   public static float normalizeYawDiff(float yaw, float previousYaw) {
+      float diff = yaw - previousYaw;
+      while (diff > 180.0F) {
+         yaw -= 360.0F;
+         diff = yaw - previousYaw;
+      }
+
+      while (diff < -180.0F) {
+         yaw += 360.0F;
+         diff = yaw - previousYaw;
+      }
+
+      return yaw;
    }
 
    public static boolean shouldDelay(Packet<?> packet) {
@@ -131,7 +160,9 @@ public class Disabler extends Module {
       delayed.clear();
    }
 
-   @EventTarget(Priority.LOW)
+   // Last in the send dispatch: every other handler that rewrites an outgoing packet has run by now,
+   // so the correction below is what actually leaves the client.
+   @EventTarget(Priority.LOWEST)
    public void onPacket(EventGlobalPacket event) {
       if (mc.player == null || mc.getConnection() == null || event.isCancelled()) {
          return;
@@ -162,15 +193,18 @@ public class Disabler extends Module {
       }
 
       if (packet instanceof ServerboundMovePlayerPacket move) {
-         if (this.grimPost.getCurrentValue()) {
+         // Reference parity: the movement packet is skipped entirely (no pitch rule, no nudges, no
+         // grid snapping) while an interaction window is open.
+         if (this.grimPost.getCurrentValue() || activeData) {
             return;
          }
 
-         if (move.hasRotation()) {
-            this.adjustPerfectRotation(move);
-            this.adjustRotation(move, event);
+         if (!move.hasRotation()) {
+            return;
          }
 
+         this.adjustPerfectRotation(move);
+         this.adjustRotation(move, event);
          return;
       }
 
@@ -218,13 +252,19 @@ public class Disabler extends Module {
       }
 
       if (this.aimStep.getCurrentValue()) {
-         double yawDelta = Math.abs(wrap(this.previousYaw - yaw));
+         // The check is "one axis moved, the other stayed still": that isolated step is what the
+         // server flags, so the still axis gets a sub-visual nudge instead of the step being removed.
+         double yawDelta = Math.abs(wrap(this.factor - yaw));
          double pitchDelta = Math.abs(this.lastPitch - pitch);
          if (yawDelta < 1.0E-5 && pitchDelta > 1.0) {
             Access.set(move, "yRot", yaw + 1.0E-4F);
             this.log("AimStep");
          } else if (pitchDelta < 1.0E-5 && yawDelta > 1.0) {
-            Access.set(move, "xRot", pitch + (pitch == 90.0F ? -1.0E-4F : 1.0E-4F));
+            // Yaw moved on its own. The still axis gets a sub-visual nudge so the packet never carries
+            // an exact zero delta; re-sending the packet instead adds a duplicate position packet and
+            // reads as a timer.
+            float nudge = 1.0E-4F;
+            Access.set(move, "xRot", pitch + (pitch + nudge > 90.0F ? -nudge : nudge));
             this.log("AimStep");
          }
       }
@@ -239,9 +279,53 @@ public class Disabler extends Module {
          Access.set(move, "yRot", yaw + ThreadLocalRandom.current().nextFloat(1.0E-4F, 0.001F));
       }
 
-      this.lastPitch = (Float)Access.get(move, "xRot");
-      this.previousYaw = (Float)Access.get(move, "yRot");
-      this.lastYaw = this.previousYaw;
+      this.trackRotation(move);
+   }
+
+   /** Records the angle that actually left the client, unchanged. */
+   private void trackRotation(ServerboundMovePlayerPacket move) {
+      if (move.hasRotation()) {
+         this.lastPitch = (Float)Access.get(move, "xRot");
+         this.factor = (Float)Access.get(move, "yRot");
+      }
+
+      this.lastYaw = (Float)Access.get(move, "yRot");
+   }
+
+   /** Reference {@code postDelayPackets(boolean)}: opens/closes the interaction window. */
+   public static void postDelayPackets(boolean flag) {
+      activeData = flag;
+      if (!flag) {
+         pendingCloseInteract = false;
+      }
+   }
+
+   /**
+    * Closes the window at the end of the tick instead of at the end of the interaction call: the
+    * tick's movement packet is written later than the interaction, and it is that packet the server
+    * compares against.
+    */
+   public static void requestCloseInteractWindow() {
+      pendingCloseInteract = true;
+   }
+
+   /** Called right after the movement packet of the tick has been sent. */
+   public static void closeInteractWindow() {
+      if (!pendingCloseInteract) {
+         return;
+      }
+      pendingCloseInteract = false;
+      activeData = false;
+   }
+
+   /** Tick-head safety net: a tick without a movement packet must not leak the window. */
+   public static void forceCloseInteractWindow() {
+      pendingCloseInteract = false;
+      activeData = false;
+   }
+
+   public static boolean isInteractWindowOpen() {
+      return activeData;
    }
 
    private void adjustPerfectRotation(ServerboundMovePlayerPacket move) {
@@ -262,7 +346,7 @@ public class Disabler extends Module {
          return;
       }
 
-      float fixedYaw = roundToStep(yaw, this.previousYaw, true);
+      float fixedYaw = roundToStep(yaw, this.factor, true);
       float fixedPitch = roundToStep(pitch, this.lastPitch, false);
       if (fixedYaw != yaw || fixedPitch != pitch) {
          Access.set(move, "yRot", fixedYaw);

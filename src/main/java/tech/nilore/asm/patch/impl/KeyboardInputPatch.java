@@ -11,6 +11,9 @@ import tech.nilore.asm.patch.annotation.Inject;
 import tech.nilore.asm.patch.annotation.Patch;
 import tech.nilore.asm.patch.runtime.CallbackInfo;
 import tech.nilore.events.impl.EventMoveInput;
+import tech.nilore.utils.MoveUtils;
+import tech.nilore.utils.rotation.MoveFixMode;
+import tech.nilore.utils.rotation.RotationManager;
 
 /**
  * Movement input rewrite, formerly {@code tech.mixin.MixinKeyboardInput}.
@@ -44,9 +47,23 @@ public final class KeyboardInputPatch {
         float strafe = movementMultiplier(left, right);
 
         EventMoveInput event = new EventMoveInput(forward, strafe, jump, sneak, 0.3);
+        event.setSprint(sprint);
         Nilore.getInstance().getEventManager().call(event);
+        boolean modified = event.isModified() || event.getForward() != forward || event.getStrafe() != strafe;
         forward = event.getForward();
         strafe = event.getStrafe();
+
+        // Second half of the silent move fix. The packet yaw is replaced with the aimed angle, so the
+        // raw key vector would be read in the wrong frame and a forward press walks sideways. Expressing
+        // the same world direction inside that frame cancels the rotation for movement while leaving the
+        // aim untouched. Only in Silent mode and only when no other module already rewrote the keys.
+        if (!modified
+                && RotationManager.moveFixMode == MoveFixMode.Silent
+                && RotationManager.currentRotation != null) {
+            MoveUtils.fixMovement(event, RotationManager.currentRotation.getYaw());
+            forward = event.getForward();
+            strafe = event.getStrafe();
+        }
 
         Access.set(input, "keyPresses", new Input(
                 forward > 0.0F,
@@ -55,13 +72,13 @@ public final class KeyboardInputPatch {
                 strafe < 0.0F,
                 event.isJump(),
                 event.isSneak(),
-                sprint));
+                event.isSprint()));
 
         Vec2 movement = new Vec2(strafe, forward);
         if (movement.lengthSquared() > 1.0F) {
             movement = movement.normalized();
         }
-        Access.set(input, "moveVector", movement);
+        Access.setMoveVector(input, movement);
     }
 
     private static float movementMultiplier(boolean positive, boolean negative) {

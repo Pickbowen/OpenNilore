@@ -5,6 +5,15 @@ import net.minecraft.client.Minecraft;
 
 public class MoveUtils {
    private static final Minecraft mc = Minecraft.getInstance();
+   /**
+    * Consecutive grounded movement packets.
+    *
+    * <p>Mirrored writes live in {@code LocalPlayerPatch.sendPosition}, which updates this field and
+    * {@code MovementUtils.countData} in the same branch so both always hold the same value. They are
+    * kept apart only because the ported modules reference different names: Velocity reads this one,
+    * Scaffold reads {@code MovementUtils.countData}. Changing one write without the other breaks the
+    * mirror.</p>
+    */
    public static int countData;
 
    private static float direction(float forward, float strafe) {

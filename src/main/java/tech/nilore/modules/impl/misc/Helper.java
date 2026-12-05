@@ -112,7 +112,7 @@ public class Helper extends Module {
       this.postActionPauseTicks = Math.max(this.postActionPauseTicks, 1);
    }
 
-   @EventTarget(0)
+   @EventTarget(4)
    public void onTick(EventRunTicks event) {
       if (event.getType() != EventType.PRE || mc.player == null) {
          return;

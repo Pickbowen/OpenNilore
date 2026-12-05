@@ -2,7 +2,11 @@ package tech.nilore.modules.impl.combat;
 
 import tech.nilore.Nilore;
 import tech.nilore.events.api.EventTarget;
+import tech.nilore.events.api.types.Priority;
 import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.impl.EventClientTick;
+import tech.nilore.events.impl.EventMotion;
+import tech.nilore.events.impl.EventDisableRotation;
 import tech.nilore.events.impl.EventRender;
 import tech.nilore.events.impl.EventRespawn;
 import tech.nilore.events.impl.EventRunTicks;
@@ -13,6 +17,7 @@ import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.misc.KillSay;
 import tech.nilore.modules.impl.misc.Teams;
 import tech.nilore.modules.impl.move.Blink;
+import tech.nilore.modules.impl.move.NoSlow;
 import tech.nilore.modules.impl.move.Scaffold;
 import tech.nilore.modules.impl.move.Stuck;
 import tech.nilore.modules.impl.render.EspRenderTypes;
@@ -21,6 +26,7 @@ import tech.nilore.modules.impl.render.arraylist.ArrayListRowRenderer;
 import tech.nilore.modules.impl.render.Render3DUtils;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
+import tech.nilore.asm.patch.access.Access;
 import tech.nilore.utils.BlinkingPlayer;
 import tech.nilore.utils.AttackTracker;
 import tech.nilore.utils.ChatUtils;
@@ -29,6 +35,7 @@ import tech.nilore.utils.FriendManager;
 import tech.nilore.utils.InventoryUtils;
 import tech.nilore.utils.RenderUtils;
 import tech.nilore.utils.Vector2f;
+import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.utils.rotation.RotationManager;
 import tech.nilore.utils.rotation.RotationUtils;
 import tech.nilore.values.ValueBuilder;
@@ -67,10 +74,7 @@ import net.minecraft.world.entity.monster.Slime;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.EntityHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.phys.HitResult.Type;
 import org.joml.Matrix4f;
 import tech.nilore.utils.Resources;
 
@@ -161,8 +165,18 @@ public class Aura extends Module {
    private long lastAttackMs = 0L;
    private double currentCps = 8.0;
    private int index;
-   private boolean bypassKS = true;
    private boolean canKeepSprinting = true;
+   /**
+    * Ticks during which the sprint must stay stopped.
+    *
+    * <p>Vanilla refuses to crit while sprinting — {@code Player.attack} guards the crit branch with
+    * {@code !isSprinting()} — so keep-sprint has to drop the sprint for the swing that is supposed to
+    * crit. Counting ticks here is what makes the stop stick: it keeps the Sprint module from
+    * re-pressing the key, and it forces {@code EventSprinting} to announce the stop. Without it the
+    * head and tail sprint state match again and no STOP packet is ever emitted.</p>
+    */
+   public static int sprintStopTicks;
+   private boolean attackReady;
    /** Sprint state the last swing was thrown with (reference: {@code KillAura.lastAttackSprint}). */
    public static boolean lastAttackSprint;
    private double jelloDirection = 1.0;
@@ -396,7 +410,7 @@ public class Aura extends Module {
       target = null;
       aimingTarget = null;
       targets.clear();
-      this.bypassKS = true;
+      this.canKeepSprinting = true;
       lastAttackSprint = false;
       nurikTextureLoadFailed = false;
    }
@@ -405,8 +419,10 @@ public class Aura extends Module {
    public void onDisable() {
       target = null;
       aimingTarget = null;
-      this.bypassKS = true;
+      this.canKeepSprinting = true;
       lastAttackSprint = false;
+      // Static: leaving it set would keep Sprint blocked after the module is switched off.
+      sprintStopTicks = 0;
       super.onDisable();
    }
 
@@ -422,9 +438,14 @@ public class Aura extends Module {
       return this.aimRange.getCurrentValue();
    }
 
-   @EventTarget
-   public void onMotion(EventRunTicks event) {
-      if (event.getType() == EventType.PRE && mc.player != null) {
+   /**
+    * Targeting stage. Runs inside the rotation veto event, i.e. after every pack-level swing of this
+    * tick and before the rotation pass collects requests, so the angle chosen here is the one the
+    * move packet carries and the interact packet uses.
+    */
+   @EventTarget(Priority.LOWEST)
+   public void onTargeting(EventDisableRotation event) {
+      if (mc.player != null) {
          if (mc.screen instanceof AbstractContainerScreen
             || Nilore.getInstance().getModuleManager().getModule(Stuck.class).isEnabled()
             || InventoryUtils.shouldDisableFeatures()) {
@@ -434,7 +455,8 @@ public class Aura extends Module {
             rotation = null;
             this.lastRotationData = null;
             targets.clear();
-            this.bypassKS = true;
+            this.attackReady = false;
+            this.canKeepSprinting = true;
             return;
          }
 
@@ -446,12 +468,13 @@ public class Aura extends Module {
          this.rotationData = null;
          if (aimingTarget != null) {
             this.rotationData = this.computeRotationData(aimingTarget);
-            rotation = this.rotationData.getRotation();
+            Vector2f base = this.rotationData == null ? null : this.rotationData.getRotation();
+            rotation = base == null ? null : jitter(base);
          }
 
          if (targets.isEmpty()) {
+            this.attackReady = false;
             target = null;
-            this.bypassKS = true;
             this.canKeepSprinting = true;
             return;
          }
@@ -483,11 +506,52 @@ public class Aura extends Module {
          }
 
          target = targets.get(this.index);
-         this.tickAttack();
+         this.attackReady = true;
       }
    }
 
+   /**
+    * Attack dispatch. Runs right before {@code handleKeybinds}, i.e. after this tick's
+    * {@code gameRenderer.pick} refreshed {@code hitResult} and after the rotation pass decided the
+    * angle the move packet will carry. Attacking from the tick head instead resolves the hit against
+    * the previous tick's crosshair and position, which reports reach as soon as knockback makes the
+    * distance change quickly.
+    *
+    * <p>Runs after the pack-level swing of {@link Velocity}: that swing resets the attack timer, and
+    * only a later aura can observe it. Swapping the order emits two interact packets in one tick.</p>
+    */
+   /**
+    * Second attack window, after {@code sendPosition} has pushed this tick's move packet.
+    *
+    * <p>The interact packet is resolved against the position the server has when it reads it. Sent
+    * before the move packet, that position is one tick old, which is what a hit registered at 2.9 on
+    * the client turns into a 3.4 reach report. {@link #tickAttack()} keeps its own rate gate, so only
+    * one of the two windows actually swings.</p>
+    */
+   @EventTarget(Priority.LOW)
+   public void onClientTick(EventClientTick event) {
+      // Ticked before any early return: the count has to expire even while a container is open, the
+      // Stuck module is on or features are disabled, otherwise Sprint would stay blocked and the
+      // player never sprints again.
+      if (sprintStopTicks > 0) {
+         sprintStopTicks--;
+      }
+
+      if (mc.player == null
+         || mc.screen instanceof AbstractContainerScreen
+         || Nilore.getInstance().getModuleManager().getModule(Stuck.class).isEnabled()
+         || InventoryUtils.shouldDisableFeatures()) {
+         return;
+      }
+
+      this.tickAttack();
+   }
+
    private void tickAttack() {
+      if (!this.attackReady) {
+         return;
+      }
+
       if (this.target == null
          || mc.player.isUsingItem()
          || Nilore.skipTasks.size() > 0
@@ -505,13 +569,6 @@ public class Aura extends Module {
          return;
       }
 
-      if (Criticals.isPacketMode()
-         && Velocity.count <= 0
-         && mc.player.getDeltaMovement().y < 0.0
-         && !mc.player.onGround()) {
-         this.stopSprint();
-      }
-
       if (System.currentTimeMillis() - this.lastAttackMs < (long)(1000.0 / this.currentCps)) {
          return;
       }
@@ -521,6 +578,11 @@ public class Aura extends Module {
          return;
       }
 
+      // Reference KillAura:189-197. Vanilla refuses to crit while sprinting, so the swing that is
+      // meant to crit has to happen with the sprint already dropped. This tick only stops the sprint
+      // and returns — the next tick swings from a non-sprinting state, which is what lets the crit
+      // land and what keeps the server from reading the hit as a sprint hit (sprint hits carry the
+      // +0.5 knockback bonus and are what the anti-cheat flags during a fall).
       if (this.keepSprint.getCurrentValue()
          && !this.canKeepSprinting
          && mc.player.isSprinting()
@@ -531,9 +593,19 @@ public class Aura extends Module {
          return;
       }
 
+      this.attackReady = false;
       this.doAttack();
       CpsManager.click();
       this.lastAttackMs = System.currentTimeMillis();
+
+      // Reference: the Criticals stop lands after the swing, so this tick's hit still carries the
+      // sprint state and only the next tick falls for the packet crit.
+      if (Criticals.isPacketMode()
+         && Velocity.count <= 0
+         && mc.player.getDeltaMovement().y < 0.0
+         && !mc.player.onGround()) {
+         this.stopSprint();
+      }
    }
 
    private double nextCps() {
@@ -550,14 +622,30 @@ public class Aura extends Module {
       }
    }
 
-   public static boolean keepSprintActive() {
+   /**
+    * Reference {@code KeepSprint.canKeepSprint()} — level one of the two keep-sprint layers.
+    *
+    * <p>With no {@code KNOCKBACK} enchant on either hand the attack never actually stops the sprint,
+    * so the call is swallowed outright instead of being rewritten. Level two
+    * ({@link #keepSprintEnabled()}) forces the argument back to {@code true} for the enchanted case,
+    * which is what {@code KillAura.keepSprint} does in the reference project.</p>
+    */
+   public static boolean canKeepSprint() {
       Module module = Nilore.getInstance().getModuleManager().getModule(Aura.class);
       if (!(module instanceof Aura aura) || !aura.isEnabled() || !aura.keepSprint.getCurrentValue()) {
+         return false;
+      }
+      if (mc.player == null) {
          return false;
       }
 
       return InventoryUtils.getEnchantmentLevel(Enchantments.KNOCKBACK, mc.player.getMainHandItem()) <= 0
          && InventoryUtils.getEnchantmentLevel(Enchantments.KNOCKBACK, mc.player.getOffhandItem()) <= 0;
+   }
+
+   /** Level one under its previous name; kept so the older call sites read as before. */
+   public static boolean keepSprintActive() {
+      return canKeepSprint();
    }
 
    public static boolean keepSprintEnabled() {
@@ -578,37 +666,45 @@ public class Aura extends Module {
    }
 
    public void doAttack() {
-      if (!targets.isEmpty()) {
-         HitResult hitResult = mc.hitResult;
-         if (hitResult.getType() == Type.ENTITY) {
-            EntityHitResult result = (EntityHitResult)hitResult;
-            if (AntiBots.isBot(result.getEntity())) {
-               ChatUtils.addChatMessage("Attacking Bot!");
-               return;
-            }
-         }
+      if (targets.isEmpty() || this.target == null) {
+         return;
+      }
 
-         if (this.multi.getCurrentValue()) {
-            int attacked = 0;
+      // The swing always lands on the selected target. Swinging at whatever the crosshair happens to
+      // pick instead lets a teammate or a farther mob absorb the hit: that entity was never validated
+      // as a target and skipping the target bookkeeping leaves the switch state one hit behind.
+      if (AntiBots.isBot(this.target)) {
+         ChatUtils.addChatMessage("Attacking Bot!");
+         return;
+      }
 
-            for (Entity entity : targets) {
-               if (RotationUtils.getDistance(entity, mc.player.getEyePosition(), attackRotation()) < 3.0) {
-                  this.attackEntity(entity);
-                  if (++attacked >= 2) {
-                     break;
-                  }
+      if (this.multi.getCurrentValue()) {
+         int attacked = 0;
+
+         Vector2f aim = attackRotation();
+         for (Entity entity : targets) {
+            // Gate on the aimed ray actually entering the box. A distance test accepts targets the
+            // server resolves as misses, which is what shows up as a hitbox or reach report.
+            if (RotationUtils.rayHitsBox(aim.x, aim.y, 3.0, entity.getBoundingBox())) {
+               this.attackEntity(entity);
+               if (++attacked >= 2) {
+                  break;
                }
             }
-         } else if (hitResult.getType() == Type.ENTITY) {
-            EntityHitResult result = (EntityHitResult)hitResult;
-            this.attackEntity(result.getEntity());
+         }
+      } else {
+         // Attack range is the server's reach, not the aim range: aiming may legitimately point at a
+         // target five blocks away, swinging at it does not.
+         Vector2f aim = attackRotation();
+         if (RotationUtils.rayHitsBox(aim.x, aim.y, 3.0, this.target.getBoundingBox())) {
+            this.attackEntity(this.target);
          }
       }
    }
 
    public void updateAttackTargets() {
       ModuleManager modules = Nilore.getInstance().getModuleManager();
-      if (modules.getModule(Scaffold.class).isEnabled()) {
+      if (modules.getModule(Scaffold.class).isEnabled() || NoSlow.activeValue) {
          targets.clear();
          return;
       }
@@ -627,12 +723,24 @@ public class Aura extends Module {
       );
    }
 
-   private static Vector2f attackRotation() {
-      if (rotation != null) {
-         return rotation;
-      }
+   /**
+    * Adds sub-visual noise to the aimed angle. Synthetic rotations arrive as exact grid steps, and an
+    * unchanged axis is what the "step-like aim" family keys on; real mouse input never produces either.
+    */
+   private static Vector2f jitter(Vector2f rotation) {
+      float yaw = rotation.x + (float) ((Math.random() - 0.5) * 4.0E-3);
+      float pitch = rotation.y + (float) ((Math.random() - 0.5) * 2.0E-3);
+      return new Vector2f(yaw, pitch);
+   }
 
-      return RotationManager.rotations != null ? RotationManager.rotations : new Vector2f(mc.player.getYRot(), mc.player.getXRot());
+   /**
+    * The angle the move packet actually carries. Validating a swing against the requested angle is
+    * wrong whenever another module wins the rotation arbitration: the interact packet then leaves at
+    * a different angle than the one the hit was checked against.
+    */
+   private static Vector2f attackRotation() {
+      Rotation active = RotationManager.getActiveRotation();
+      return new Vector2f(active.getYaw(), active.getPitch());
    }
 
    public boolean isValidTarget(Entity entity) {
@@ -693,18 +801,16 @@ public class Aura extends Module {
    private void stopSprint() {
       mc.player.setSprinting(false);
       mc.options.keySprint.setDown(false);
+      // Keep it stopped for two ticks: one for this tick's sendPosition to emit STOP, one for the
+      // swing itself so it happens from a non-sprinting state.
+      sprintStopTicks = 2;
    }
 
    public void attackEntity(Entity entity) {
       this.attackTimes++;
       this.canKeepSprinting = false;
       if (AttackTracker.INSTANCE.getHeight() < 20) {
-         float currentYaw = mc.player.getYRot();
-         float currentPitch = mc.player.getXRot();
-         boolean sprinting = mc.player.isSprinting();
-         Vector2f applied = attackRotation();
-         mc.player.setYRot(applied.x);
-         mc.player.setXRot(applied.y);
+         boolean sprinting = (Boolean) Access.get(mc.player, "wasSprinting");
          if (entity instanceof Player && !AntiBots.isBot(entity)) {
             KillSay.attackedPlayers.add(entity.getName().getString());
          }
@@ -717,11 +823,6 @@ public class Aura extends Module {
             mc.player.crit(entity);
          }
 
-         mc.player.setYRot(currentYaw);
-         mc.player.setXRot(currentPitch);
-         // Reference: KillAura.attack() clears the bypass flag after a swing, so the next swing has
-         // to go through the sprint gate again; the sprint state is kept for Velocity/Criticals.
-         this.bypassKS = false;
          lastAttackSprint = sprinting;
       }
    }

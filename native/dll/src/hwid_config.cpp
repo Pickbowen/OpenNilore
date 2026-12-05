@@ -9,17 +9,21 @@ namespace hwid {
 namespace {
 
 // Honour the loader's HWID Spoof switch. The loader writes it to
-// %APPDATA%\OpenNilore\settings.json; the game process reads the same file at
+// %APPDATA%\6b1e0d4a\settings.json; the game process reads the same file at
 // load time, so a toggle takes effect on the next launch without the loader and
 // the DLL needing a shared channel. Missing or unreadable file keeps the
 // compiled-in default.
+//
+// The directory used to be "OpenNilore". It is now an opaque token so that a
+// %APPDATA% enumeration does not hand over a folder named after this client;
+// the loader migrates the old file on first run (see loader_settings.cpp).
 bool read_spoof_switch(bool fallback) {
     wchar_t base[MAX_PATH * 2] = {0};
     const DWORD n = GetEnvironmentVariableW(L"APPDATA", base,
                                             static_cast<DWORD>(sizeof base / sizeof base[0]));
     if (n == 0 || n >= sizeof base / sizeof base[0]) return fallback;
 
-    const std::wstring path = std::wstring(base) + L"\\OpenNilore\\settings.json";
+    const std::wstring path = std::wstring(base) + L"\\6b1e0d4a\\settings.json";
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -71,7 +75,7 @@ Config make_config() {
     // The two CPU fields are left real regardless: ProcessorId is a CPUID dump
     // and ProcessorNameString is the brand string from the same instruction.
     // Faking either contradicts a `cpuid` the scanner can run in one line.
-    c.surfaces = L"wmi";
+    c.surfaces = L"smbios,net";
     c.force_get_hook = false;
     c.verbose = false;
     c.seed = kIdentitySeed;

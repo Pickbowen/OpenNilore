@@ -136,4 +136,16 @@ void uninstall();
 
 Stats stats();
 
+class FreezeGuard {
+public:
+    FreezeGuard();
+    ~FreezeGuard();
+    FreezeGuard(const FreezeGuard&) = delete;
+    FreezeGuard& operator=(const FreezeGuard&) = delete;
+    bool ok() const;
+
+private:
+    void* impl_;
+};
+
 } // namespace ntguard
