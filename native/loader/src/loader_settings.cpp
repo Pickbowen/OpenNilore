@@ -139,4 +139,20 @@ QString hwid_custom_value(const QString& key) {
     return v.isValid() ? v.toString() : QString();
 }
 
+int inject_delay_ms() {
+    QVariant v = load_all().value(kKeyInjectDelay());
+    if (!v.isValid()) return 3000;
+    bool ok = false;
+    int ms = v.toInt(&ok);
+    if (!ok) return 3000;
+    if (ms < 0) return 0;
+    if (ms > 60000) return 60000;
+    return ms;
+}
+
+QString payload_path() {
+    QVariant v = load_all().value(kKeyPayloadPath());
+    return v.isValid() ? v.toString().trimmed() : QString();
+}
+
 } // namespace loader_settings

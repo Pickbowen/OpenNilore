@@ -1,10 +1,12 @@
 #include "InjectionOverlay.h"
 
 #include "UiTheme.h"
+#include "diag_log.h"
 #include "loader.h"
 #include "loader_settings.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QEasingCurve>
 #include <QFont>
 #include <QFontMetricsF>
@@ -106,14 +108,70 @@ void InjectionOverlay::start() {
     spinnerAnim_->start();
 
     std::thread([this]() {
+        const qint64 began = QDateTime::currentMSecsSinceEpoch();
+        diag::note(QStringLiteral("注入开始: pid=%1 target=%2").arg(pid_).arg(target_));
+
+        // Startup window.
+        //
+        // The trigger fires the moment a java process appears, but a freshly
+        // started JVM has not loaded its classes yet. MaxHook decides what the
+        // host is by looking up net/minecraft/* as soon as it is mapped and does
+        // not survive being mapped into a JVM that has none of them - measured
+        // at ~50 ms to process exit. Waiting here is what separates "attached
+        // before the game existed" from "the payload rejected this host".
+        const int delay = loader_settings::inject_delay_ms();
+        if (delay > 0) {
+            diag::note(QStringLiteral("注入前等待 %1 ms（JVM 类加载窗口）").arg(delay));
+            Sleep(static_cast<DWORD>(delay));
+        }
+
         DWORD injected = static_cast<DWORD>(pid_);
         const std::wstring cmd = commandLine_.toStdWString();
         std::wstring err = inject_with_bypass(static_cast<DWORD>(pid_), cmd, injected);
+
+        // Two-stage payload.
+        //
+        // The embedded DLL is the spoofer: its entry point arms the HWID
+        // surfaces. When the user has pointed payload.path at an external
+        // image (MaxHook.dll), that image is mapped only after the spoofer is
+        // actually in the target's module list - the payload reads the
+        // fingerprint as soon as it runs, so the order is the whole point.
+        const QString payload = loader_settings::payload_path();
+        if (err.empty() && !payload.isEmpty()) {
+            if (!wait_for_module(static_cast<DWORD>(injected), L"OpenNilore.dll", 5000)) {
+                err = L"spoofer is not in the target's module list; external payload not injected";
+            } else {
+                diag::note(QStringLiteral("注入外部 payload: %1").arg(payload));
+                err = inject_file(static_cast<DWORD>(injected), payload.toStdWString());
+            }
+        }
+
+        // Liveness probe.
+        //
+        // "Injection succeeded" only means the payload got mapped and its entry
+        // point ran. A protected payload that rejects the host terminates the
+        // process almost immediately - MaxHook exits within ~50 ms when it is
+        // loaded into a JVM it does not accept - and the overlay would otherwise
+        // report success while the user watches the game window disappear.
+        // Waiting a short window turns that into one clear sentence instead of a
+        // silent failure the user has to diagnose.
+        if (err.empty() && !still_alive(static_cast<DWORD>(injected), 3000)) {
+            err = L"payload injected, but the process exited within 3000 ms "
+                  L"(the payload rejected this host)";
+        }
+
+        const qint64 took = QDateTime::currentMSecsSinceEpoch() - began;
         QString qerr = QString::fromWCharArray(err.c_str(),
                                                static_cast<int>(err.size()));
+        if (qerr.isEmpty()) {
+            diag::note(QStringLiteral("注入成功: pid=%1 用时 %2 ms").arg(injected).arg(took));
+        } else {
+            diag::note(QStringLiteral("注入失败: 用时 %1 ms, 原因 %2").arg(took).arg(qerr));
+        }
         const unsigned long result = static_cast<unsigned long>(injected);
-        QMetaObject::invokeMethod(this, [this, qerr, result]() {
+        QMetaObject::invokeMethod(this, [this, qerr, result, took]() {
             injectedPid_ = result;
+            elapsedMs_ = took;
             onInjectResult(qerr);
         }, Qt::QueuedConnection);
     }).detach();
@@ -151,7 +209,7 @@ void InjectionOverlay::onInjectResult(QString err) {
     seq->addAnimation(fadeOut);
 
     connect(seq, &QAbstractAnimation::finished, this, [this]() {
-        emit completed(injectOk_, injectedPid_);
+        emit completed(injectOk_, injectedPid_, injectErr_, elapsedMs_);
         close();
     });
     seq->start(QAbstractAnimation::DeleteWhenStopped);

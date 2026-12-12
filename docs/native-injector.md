@@ -37,14 +37,14 @@ native/
 
 | 产物 | 大小 |
 | --- | --- |
-| `native/build/dll/Release/OpenZen.dll` | 10.7 MB（内嵌混淆后的 `nilore.jar`，已确认含 `PK` 与 `assets/heypixel`、不含 `tech/nilore` 字符串） |
+| `native/build/dll/Release/OpenNilore.dll` | 10.7 MB（内嵌混淆后的 `nilore.jar`，已确认含 `PK` 与 `assets/heypixel`、不含 `tech/nilore` 字符串） |
 | `native/build/loader/Release/OpenNiloreLoader.exe` | 29 MB（内嵌 DLL） |
 
 校验方式：直接 `cmake -S native -B native/build -A x64 -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake` 再 `cmake --build`，或走上面那条 Gradle 链（两者都通过）。
 
 产物：
 
-- `native/build/dll/Release/OpenZen.dll`（jar 已嵌入）
+- `native/build/dll/Release/OpenNilore.dll`（jar 已嵌入）
 - `build/dist/OpenNiloreLoader.exe`（DLL 已嵌入 EXE，单文件分发）
 
 前置条件（本机已全部具备）：

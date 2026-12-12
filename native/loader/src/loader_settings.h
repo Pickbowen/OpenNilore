@@ -21,6 +21,8 @@ inline QString kKeyVolumeSerial(){ return QStringLiteral("hwid.volumeSerial"); }
 inline QString kKeyMac()         { return QStringLiteral("hwid.mac"); }
 inline QString kKeyComputerName(){ return QStringLiteral("hwid.computerName"); }
 inline QString kKeyProductId()   { return QStringLiteral("hwid.productId"); }
+inline QString kKeyInjectDelay() { return QStringLiteral("injectDelayMs"); }
+inline QString kKeyPayloadPath() { return QStringLiteral("payload.path"); }
 
 // Path of the settings file. Windows: %APPDATA%\OpenNilore\settings.json
 // (load_data_at_startup). Returns empty on failure.
@@ -40,6 +42,21 @@ bool is_hwid_spoof_enabled();
 // AC's loader included) gets a chance to run. Default OFF.
 bool is_native_bypass_enabled();
 QString hwid_custom_value(const QString& key);
+
+// Extra wait before the injection worker touches the process, in milliseconds
+// (default 3000, clamped to 0..60000).
+//
+// The trigger fires when the Minecraft process appears, but a freshly started
+// JVM has not finished loading classes yet - MaxHook looks for
+// net/minecraft/* classes the moment it is mapped and does not survive being
+// mapped into a JVM that has none of them yet. This window is what separates
+// "attached too early" from "the payload rejected this host", and only the user
+// can tell how slow their machine starts.
+int inject_delay_ms();
+
+// Absolute path of an external payload to inject after the spoofer
+// (settings.json `payload.path`). Empty when the user has not chosen one.
+QString payload_path();
 
 // For settings.json on disk, we store as a simple JSON object. On Windows we
 // keep it under %APPDATA% so it moves with the user profile (what a desktop

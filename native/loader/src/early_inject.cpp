@@ -110,22 +110,19 @@ std::wstring inject_early(DWORD existing_pid, const std::wstring& command_line,
         return L"Native Bypass: inject into suspended process failed: " + err;
     }
 
-    // Injection is in. Now it is safe to retire the old instance (overlapping
-    // logins are worse than a moment of downtime) and let the new one go.
+    if (ResumeThread(pi.hThread) == (DWORD)-1) {
+        DWORD code = GetLastError();
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        out_new_pid = 0;
+        return format_error(L"Native Bypass: ResumeThread", code);
+    }
+
     HANDLE old_process = OpenProcess(PROCESS_TERMINATE, FALSE, existing_pid);
     if (old_process) {
         TerminateProcess(old_process, 0);
         CloseHandle(old_process);
-    }
-
-    if (ResumeThread(pi.hThread) == (DWORD)-1) {
-        // The DLL is mapped but the process is stuck suspended: still better to
-        // hand back the pid so the caller can report what happened.
-        DWORD code = GetLastError();
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        out_new_pid = pi.dwProcessId;
-        return format_error(L"Native Bypass: ResumeThread", code);
     }
 
     out_new_pid = pi.dwProcessId;

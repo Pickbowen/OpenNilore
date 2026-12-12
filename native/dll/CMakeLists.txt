@@ -29,7 +29,7 @@ else()
     configure_file(${AGENT_JAR_SOURCE} ${AGENT_JAR_STAGED} COPYONLY)
 endif()
 
-add_library(OpenZen SHARED
+add_library(OpenNilore SHARED
     src/main.cpp
     src/jvm_attach.cpp
     src/jvmti_bridge.cpp
@@ -43,6 +43,9 @@ add_library(OpenZen SHARED
     src/hwid_firmware.cpp
     src/hwid_disk.cpp
     src/hwid_net.cpp
+    src/hwid_time.cpp
+    src/hwid_drv.cpp
+    src/hwid_wl.cpp
     src/iat_patch.cpp
     src/inline_hook.cpp
     src/jni_probe.cpp
@@ -51,7 +54,7 @@ add_library(OpenZen SHARED
     res/openzen.rc
 )
 
-target_include_directories(OpenZen PRIVATE
+target_include_directories(OpenNilore PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/res
 )
@@ -63,7 +66,7 @@ set_source_files_properties(res/openzen.rc PROPERTIES
     COMPILE_FLAGS "/I\"${CMAKE_CURRENT_BINARY_DIR}\""
 )
 
-target_compile_definitions(OpenZen PRIVATE
+target_compile_definitions(OpenNilore PRIVATE
     OPENZEN_DLL_EXPORTS
     # Generator expressions, not CMAKE_BUILD_TYPE: this project is built with the
     # Visual Studio generator, where CMAKE_BUILD_TYPE is empty and the config is
@@ -76,7 +79,7 @@ if(OPENZEN_RELEASE)
     # whose literal names (".?AUFakeWbemObject@...@hwid@@") tell a scanner exactly
     # what this module spoofs. hwid_wmi.cpp replaced its one dynamic_cast with a
     # vtable check so this is safe.
-    target_compile_options(OpenZen PRIVATE $<$<NOT:$<CONFIG:Debug>>:/GR->)
+    target_compile_options(OpenNilore PRIVATE $<$<NOT:$<CONFIG:Debug>>:/GR->)
     # The resource script needs the same switch, so the agent jar (only used by the
     # removed fallback) is not embedded.
     set_source_files_properties(res/openzen.rc PROPERTIES
@@ -84,8 +87,8 @@ if(OPENZEN_RELEASE)
     )
 endif()
 
-set_target_properties(OpenZen PROPERTIES
-    OUTPUT_NAME "OpenZen"
+set_target_properties(OpenNilore PROPERTIES
+    OUTPUT_NAME "OpenNilore"
     PREFIX ""
 )
 

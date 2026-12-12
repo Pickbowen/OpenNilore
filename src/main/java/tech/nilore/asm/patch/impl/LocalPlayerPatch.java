@@ -29,6 +29,7 @@ import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.utils.ItemUseDispatcher;
 import tech.nilore.utils.MovementUtils;
 import tech.nilore.utils.MoveUtils;
+import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.utils.rotation.RotationManager;
 
@@ -42,6 +43,11 @@ import tech.nilore.utils.rotation.RotationManager;
  */
 @Patch(LocalPlayer.class)
 public final class LocalPlayerPatch {
+    public static double lastSentX;
+    public static double lastSentY;
+    public static double lastSentZ;
+    public static boolean hasLastSent;
+
     private LocalPlayerPatch() {
     }
 
@@ -170,6 +176,9 @@ public final class LocalPlayerPatch {
                 player.connection.send(new StatusOnly(pre.isOnGround(), player.horizontalCollision));
             } else if (pre.isForceGroundPacket()) {
                 player.connection.send(new StatusOnly(pre.isOnGround(), player.horizontalCollision));
+            } else {
+                PacketUtils.trackMovementPacket(
+                        new StatusOnly(pre.isOnGround(), player.horizontalCollision));
             }
 
             Disabler.flush();
@@ -177,6 +186,10 @@ public final class LocalPlayerPatch {
             // packet has left, so no rewrite can separate the two angles Grim compares.
             Disabler.closeInteractWindow();
             if (moved) {
+                lastSentX = pre.getX();
+                lastSentY = pre.getY();
+                lastSentZ = pre.getZ();
+                hasLastSent = true;
                 Access.set(player, "xLast", pre.getX());
                 Access.set(player, "yLast", pre.getY());
                 Access.set(player, "zLast", pre.getZ());

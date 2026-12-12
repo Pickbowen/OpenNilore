@@ -1,6 +1,9 @@
 #include "MainWindow.h"
 
 #include "InjectionOverlay.h"
+#include "CrashReport.h"
+#include "CrashReportDialog.h"
+#include "diag_log.h"
 #include "InstanceList.h"
 #include "SettingsPage.h"
 #include "Sidebar.h"
@@ -448,7 +451,8 @@ void MainWindow::onInjectRequested(unsigned long pid, const QString& title,
     const bool nativeBypass = loader_settings::is_native_bypass_enabled();
     auto* overlay = new InjectionOverlay(pid, title, commandLine, this);
     connect(overlay, &InjectionOverlay::completed, this,
-            [this, nativeBypass](bool ok, unsigned long injectedPid) {
+            [this, nativeBypass, pid, title, commandLine](bool ok, unsigned long injectedPid,
+                                                          QString detail, qint64 elapsedMs) {
         // Ping the injected row so the user sees which pid got the DLL.
         // The 1.4s yellow ring needs a few frames; hold the window briefly
         // (3000ms) before fading out so it is actually visible, then leave.
@@ -469,6 +473,19 @@ void MainWindow::onInjectRequested(unsigned long pid, const QString& title,
         } else {
             notify(QStringLiteral("OpenNilore"),
                    QStringLiteral("Injection failed"));
+            CrashReportInput input;
+            input.pid = pid;
+            input.targetName = title;
+            input.commandLine = commandLine;
+            input.error = detail;
+            input.elapsedMs = elapsedMs;
+            const QString summary = QStringLiteral("%1 · pid %2 · %3 ms")
+                                        .arg(title.isEmpty() ? QStringLiteral("(未知目标)") : title)
+                                        .arg(pid)
+                                        .arg(elapsedMs);
+            auto* report = new CrashReportDialog(QStringLiteral("注入失败"), summary,
+                                                 buildCrashReport(input), this);
+            report->present();
         }
         if (nativeBypass) {
             // Native Bypass keeps watching instead of quitting: the instance we just

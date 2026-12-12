@@ -84,7 +84,9 @@ void SettingsPage::buildUi() {
     col->addWidget(makeToggleRow(
         QStringLiteral("HWID Spoof"),
         QStringLiteral("Spoofs machine fingerprint surfaces (MachineGuid, volume "
-                       "serial, MAC, computer name). Default OFF."),
+                       "serial, MAC, computer name, BIOS registry + SMBIOS, WMI, "
+                       "WinLicense licence record, driver list, clock floor). "
+                       "Default OFF."),
         hwidSwitch_, this));
     col->addSpacing(8);
 

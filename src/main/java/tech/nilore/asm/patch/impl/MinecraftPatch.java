@@ -106,6 +106,7 @@ public final class MinecraftPatch {
     )
     public static void onUpdateLevelInEngines(Minecraft minecraft, ClientLevel level, CallbackInfo callbackInfo) {
         ServerPacketManager.clear();
+        tech.nilore.utils.MovementUtils.active = false;
         if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
             return;
         }

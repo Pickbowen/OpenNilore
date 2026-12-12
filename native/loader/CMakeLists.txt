@@ -5,17 +5,17 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 6.4 COMPONENTS Widgets REQUIRED)
 
-# Stage the freshly-built OpenZen.dll into the loader's binary dir so rc.exe
+# Stage the freshly-built OpenNilore.dll into the loader's binary dir so rc.exe
 # can pick it up as an RCDATA resource (embedded in the .exe).
 set(EMBED_DIR "${CMAKE_CURRENT_BINARY_DIR}/embedded_dll")
 add_custom_command(
-    OUTPUT  "${EMBED_DIR}/OpenZen.dll"
+    OUTPUT  "${EMBED_DIR}/OpenNilore.dll"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${EMBED_DIR}"
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:OpenZen> "${EMBED_DIR}/OpenZen.dll"
-    DEPENDS OpenZen
-    COMMENT "Staging OpenZen.dll into loader resources"
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:OpenNilore> "${EMBED_DIR}/OpenNilore.dll"
+    DEPENDS OpenNilore
+    COMMENT "Staging OpenNilore.dll into loader resources"
 )
-add_custom_target(stage_dll_for_loader DEPENDS "${EMBED_DIR}/OpenZen.dll")
+add_custom_target(stage_dll_for_loader DEPENDS "${EMBED_DIR}/OpenNilore.dll")
 
 qt_add_executable(OpenNiloreLoader WIN32
     src/main.cpp
@@ -33,6 +33,12 @@ qt_add_executable(OpenNiloreLoader WIN32
     src/InstanceRow.h
     src/InjectionOverlay.cpp
     src/InjectionOverlay.h
+    src/CrashReport.cpp
+    src/CrashReport.h
+    src/CrashReportDialog.cpp
+    src/CrashReportDialog.h
+    src/diag_log.cpp
+    src/diag_log.h
     src/Sidebar.cpp
     src/Sidebar.h
     src/SettingsPage.cpp
@@ -53,6 +59,8 @@ qt_add_executable(OpenNiloreLoader WIN32
     src/early_inject.cpp
     src/early_inject.h
     src/manual_map.cpp
+    src/loadlibrary_inject.cpp
+    src/loadlibrary_inject.h
     src/embedded_dll.cpp
     src/window_title.cpp
     res/loader.rc
@@ -65,8 +73,8 @@ target_include_directories(OpenNiloreLoader PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/res
 )
 
-# Tell rc.exe to look in EMBED_DIR (where OpenZen.dll was staged) when
-# resolving the RCDATA "OpenZen.dll" reference in loader.rc.
+# Tell rc.exe to look in EMBED_DIR (where OpenNilore.dll was staged) when
+# resolving the RCDATA "OpenNilore.dll" reference in loader.rc.
 set_source_files_properties(res/loader.rc PROPERTIES
     COMPILE_FLAGS "/I\"${EMBED_DIR}\""
 )

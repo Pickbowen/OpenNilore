@@ -12,6 +12,18 @@ import net.minecraft.network.protocol.game.*;
 public class PacketUtils {
    private static final Minecraft mc = Minecraft.getInstance();
 
+   public static int noPositionMoveTicks = 0;
+
+   public static void trackMovementPacket(Packet<?> packet) {
+      if (packet instanceof ServerboundMovePlayerPacket playerMoveC2SPacket) {
+         if (playerMoveC2SPacket.hasPosition()) {
+            noPositionMoveTicks = 0;
+         } else {
+            noPositionMoveTicks++;
+         }
+      }
+   }
+
    public static void sendPacket(Packet<?> packet) {
       if (mc.getConnection() != null) {
          mc.getConnection().send(packet);

@@ -17,7 +17,6 @@ import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.misc.KillSay;
 import tech.nilore.modules.impl.misc.Teams;
 import tech.nilore.modules.impl.move.Blink;
-import tech.nilore.modules.impl.move.NoSlow;
 import tech.nilore.modules.impl.move.Scaffold;
 import tech.nilore.modules.impl.move.Stuck;
 import tech.nilore.modules.impl.render.EspRenderTypes;
@@ -656,7 +655,7 @@ public class Aura extends Module {
    public Entity shouldPreAim() {
       Entity target = Aura.target;
       if (target == null) {
-         List<Entity> aimTargets = this.getTargets();
+         List<Entity> aimTargets = this.getTargets(false);
          if (!aimTargets.isEmpty()) {
             target = aimTargets.get(0);
          }
@@ -704,7 +703,7 @@ public class Aura extends Module {
 
    public void updateAttackTargets() {
       ModuleManager modules = Nilore.getInstance().getModuleManager();
-      if (modules.getModule(Scaffold.class).isEnabled() || NoSlow.activeValue) {
+      if (modules.getModule(Scaffold.class).isEnabled()) {
          targets.clear();
          return;
       }
@@ -786,9 +785,13 @@ public class Aura extends Module {
    }
 
    public boolean isValidAttack(Entity entity) {
+      return this.isValidAttack(entity, true);
+   }
+
+   private boolean isValidAttack(Entity entity, boolean respectHurtTime) {
       if (!this.isValidTarget(entity)) {
          return false;
-      } else if (entity instanceof LivingEntity && (float)((LivingEntity)entity).hurtTime > this.hurtTime.getCurrentValue()) {
+      } else if (respectHurtTime && entity instanceof LivingEntity living && (float)living.hurtTime > this.hurtTime.getCurrentValue()) {
          return false;
       } else {
          Vec3 closestPoint = RotationUtils.getClosestPoint(mc.player.getEyePosition(), entity.getBoundingBox());
@@ -828,9 +831,13 @@ public class Aura extends Module {
    }
 
    private List<Entity> getTargets() {
+      return this.getTargets(true);
+   }
+
+   private List<Entity> getTargets(boolean respectHurtTime) {
       Stream<Entity> stream = StreamSupport.<Entity>stream(mc.level.entitiesForRendering().spliterator(), true)
          .filter(entity -> entity instanceof Entity)
-         .filter(this::isValidAttack);
+         .filter(entity -> this.isValidAttack(entity, respectHurtTime));
       List<Entity> possibleTargets = stream.collect(Collectors.toList());
       if (this.priority.isCurrentMode("Range")) {
          possibleTargets.sort(Comparator.comparingDouble(o -> (double)o.distanceTo(mc.player)));

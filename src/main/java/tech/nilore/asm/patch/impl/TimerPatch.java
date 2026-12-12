@@ -12,7 +12,7 @@ import tech.nilore.asm.patch.runtime.CallbackInfo;
  * Timer / tick rate override, formerly {@code tech.mixin.MixinTimer}.
  *
  * <p>{@code advanceTime} is fully reimplemented for the {@code TICK_TIMER != 1} case; at the default
- * rate the handler returns immediately and vanilla runs untouched.</p>
+ * rate the handler only caps the per-frame catch-up.</p>
  */
 @Patch(DeltaTracker.Timer.class)
 public final class TimerPatch {
@@ -46,5 +46,20 @@ public final class TimerPatch {
 
         callbackInfo.result = wholeTicks;
         callbackInfo.cancel();
+    }
+
+    @Inject(method = "advanceTime", desc = "(JZ)I", at = @At(At.Type.TAIL))
+    public static void clampCatchUp(DeltaTracker.Timer timer, long timeMillis, boolean advanceGameTime,
+                                    CallbackInfo callbackInfo) {
+        if (Nilore.TICK_TIMER != 1.0F || !advanceGameTime) {
+            return;
+        }
+        Object result = callbackInfo.result;
+        if (!(result instanceof Integer ticks) || ticks <= 1) {
+            return;
+        }
+        callbackInfo.result = 1;
+        Access.set(timer, "deltaTickResidual", 0.0F);
+        Access.set(timer, "deltaTicks", 1.0F);
     }
 }

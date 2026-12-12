@@ -102,7 +102,6 @@ public class ModuleManager {
          new ChestStealer(),
          new InventoryCleaner(),
          new Scaffold(),
-         new NoSlow(),
          new AntiBots(),
          new Sprint(),
          new ChestESP(),

@@ -265,7 +265,7 @@ tasks.register('obfuscateClasses') {
 // ===== Native build (DLL injection path) =====
 //
 // Produces:
-//   native/build/dll/Release/OpenZen.dll      - injectable DLL with the embedded obfuscated jar
+//   native/build/dll/Release/OpenNilore.dll      - injectable DLL with the embedded obfuscated jar
 //   build/dist/OpenNiloreLoader.exe           - Qt GUI injector (the DLL is embedded in it)
 //
 // Requires JAVA_HOME (jni.h/jvmti.h), CMake (PATH, Visual Studio, or standalone), MSVC and vcpkg
@@ -426,7 +426,7 @@ tasks.register('configureNative', Exec) {
 
 tasks.register('buildNative', Exec) {
     group = 'native'
-    description = 'Compile OpenZen.dll and OpenNiloreLoader.exe with CMake.'
+    description = 'Compile OpenNilore.dll and OpenNiloreLoader.exe with CMake.'
     dependsOn 'configureNative'
     workingDir nativeDir
     commandLine 'cmake', '--build', 'build', '--config', 'Release'

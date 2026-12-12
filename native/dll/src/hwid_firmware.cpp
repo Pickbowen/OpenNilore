@@ -156,8 +156,22 @@ int rebuild(const std::vector<BYTE>& raw, std::vector<BYTE>& out) {
     int changed = 0;
     for (Entry& e : entries) {
         switch (e.formatted[0]) {
-        // Type 0 carries no serial number: Win32_BIOS.SerialNumber is the
-        // Type 1 field, and offset 0x07 there is the BIOS segment high byte.
+        // Type 0 (BIOS Information). Offsets: 0x04 Vendor, 0x05 BIOS Version,
+        // 0x08 BIOS Release Date - all string indices.
+        //
+        // This used to be skipped because Type 0 carries no serial number, but
+        // the registry surface (HKLM\HARDWARE\DESCRIPTION\System\BIOS) reports
+        // BIOSVendor/BIOSVersion/BIOSReleaseDate from the same firmware block.
+        // Leaving Type 0 real while the registry answers with the profile is a
+        // two-source disagreement about one chip, which is the exact signal the
+        // spoof exists to remove.
+        case 0:
+            if (!v.bios_vendor.empty()) set_string(e, 0x04, narrow_ascii(v.bios_vendor));
+            if (!v.bios_version.empty()) set_string(e, 0x05, narrow_ascii(v.bios_version));
+            if (!v.bios_release_date.empty()) set_string(e, 0x08, narrow_ascii(v.bios_release_date));
+            ++changed;
+            break;
+        // Type 1 carries the system serial in 0x07 and the UUID follows it.
         case 1:
             set_string(e, 0x07, system);
             if (e.formatted.size() >= 0x18) std::memcpy(&e.formatted[0x08], uuid, 16);
@@ -207,6 +221,73 @@ UINT WINAPI HookGetSystemFirmwareTable(DWORD provider, DWORD table_id, PVOID buf
     return need;
 }
 
+// ---- ntdll path ------------------------------------------------------------
+//
+// GetSystemFirmwareTable is a thin wrapper: the real data comes from
+// NtQuerySystemInformation(SystemFirmwareTableInformation = 0x4C). A caller that
+// resolves the ntdll export directly - which is exactly what an API-hash
+// resolver does, and MaxHook resolves every import that way - never touches the
+// kernel32 path and would read the untouched table.
+//
+// The buffer is SYSTEM_FIRMWARE_TABLE_INFORMATION: signature, table id, length,
+// then the bytes. A zero length is a size probe.
+struct SystemFirmwareTableInformation {
+    ULONG ProviderSignature;
+    ULONG TableID;
+    ULONG TableBufferLength;
+    UCHAR TableBuffer[1];
+};
+
+constexpr ULONG kSystemFirmwareTableInformation = 0x4C;
+
+using NtQuerySystemInformation_t = LONG (WINAPI*)(ULONG, PVOID, ULONG, PULONG);
+NtQuerySystemInformation_t g_real_nt = nullptr;
+
+LONG WINAPI HookNtQuerySystemInformation(ULONG cls, PVOID buf, ULONG len, PULONG ret) {
+    if (!g_real_nt) return static_cast<LONG>(0xC0000001L);
+    const LONG st = g_real_nt(cls, buf, len, ret);
+    if (cls != kSystemFirmwareTableInformation || st < 0 || !buf) return st;
+    if (len < sizeof(SystemFirmwareTableInformation)) return st;
+
+    auto* info = static_cast<SystemFirmwareTableInformation*>(buf);
+    if (info->ProviderSignature != kRawSmbios || info->TableID != 0) return st;
+    if (g_table.empty()) return st;
+
+    const DWORD need = static_cast<DWORD>(g_table.size());
+    if (info->TableBufferLength == 0) {
+        info->TableBufferLength = need;
+        if (ret) *ret = sizeof(SystemFirmwareTableInformation);
+        return st;
+    }
+    if (info->TableBufferLength < need) return st;   // caller sized for the real table
+    std::memcpy(info->TableBuffer, g_table.data(), need);
+    info->TableBufferLength = need;
+    if (ret) *ret = sizeof(SystemFirmwareTableInformation) + need;
+    return st;
+}
+
+// Install the ntdll entry point. Idempotent: the table is built once and both
+// the inline-hook path and the IAT fallback need this armed, so it is called
+// before either branch reports success.
+void install_nt_path() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        if (!ntdll) return;
+        if (!g_real_nt) {
+            g_real_nt = reinterpret_cast<NtQuerySystemInformation_t>(
+                GetProcAddress(ntdll, "NtQuerySystemInformation"));
+        }
+        if (!g_real_nt) return;
+        static const char* const kHosts[] = {"ntdll.dll", nullptr};
+        void* tramp = nullptr;
+        if (hook_body(kHosts, "NtQuerySystemInformation",
+                      reinterpret_cast<void*>(&HookNtQuerySystemInformation), &tramp)) {
+            g_real_nt = reinterpret_cast<NtQuerySystemInformation_t>(tramp);
+        }
+    });
+}
+
 } // namespace
 
 int install_firmware() {
@@ -235,6 +316,7 @@ int install_firmware() {
 
     static const char* const kHosts[] = {"kernelbase.dll", "kernel32.dll", nullptr};
     void* trampoline = nullptr;
+    install_nt_path();
     if (hook_body(kHosts, "GetSystemFirmwareTable",
                   reinterpret_cast<void*>(&HookGetSystemFirmwareTable), &trampoline)) {
         g_real = reinterpret_cast<GetSystemFirmwareTable_t>(trampoline);

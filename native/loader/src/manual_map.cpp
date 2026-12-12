@@ -154,10 +154,25 @@ bool resolve_imports(HANDLE process, DWORD pid, BYTE* local_image,
                 local_fn = GetProcAddress(local_mod, by_name->Name);
             }
             if (local_fn) {
-                ULONGLONG remote_fn = reinterpret_cast<ULONGLONG>(remote_mod) +
-                        (reinterpret_cast<ULONGLONG>(local_fn) -
-                         reinterpret_cast<ULONGLONG>(local_mod));
-                iat->u1.Function = remote_fn;
+                HMODULE owner = nullptr;
+                HMODULE owner_remote = nullptr;
+                wchar_t owner_name[MAX_PATH] = {0};
+                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       reinterpret_cast<LPCWSTR>(local_fn), &owner) &&
+                    owner &&
+                    GetModuleBaseNameW(GetCurrentProcess(), owner, owner_name, MAX_PATH)) {
+                    owner_remote = find_remote_module(process, owner_name);
+                }
+                if (owner_remote && owner) {
+                    iat->u1.Function = reinterpret_cast<ULONGLONG>(owner_remote) +
+                            (reinterpret_cast<ULONGLONG>(local_fn) -
+                             reinterpret_cast<ULONGLONG>(owner));
+                } else {
+                    iat->u1.Function = reinterpret_cast<ULONGLONG>(remote_mod) +
+                            (reinterpret_cast<ULONGLONG>(local_fn) -
+                             reinterpret_cast<ULONGLONG>(local_mod));
+                }
             }
             ++thunk;
             ++iat;

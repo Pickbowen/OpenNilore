@@ -24,6 +24,7 @@ import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.modules.impl.misc.InventoryCleaner;
 import tech.nilore.utils.HttpUtils;
 import tech.nilore.utils.NetworkUtils;
+import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
 import tech.nilore.utils.network.ServerPacketManager;
 
@@ -110,6 +111,7 @@ public final class ConnectionPatch {
             invocation.call();
             return;
         }
+        PacketUtils.trackMovementPacket(packet);
         if (NetworkUtils.passthroughsPackets.contains(packet)) {
             NetworkUtils.passthroughsPackets.remove(packet);
             invocation.call();

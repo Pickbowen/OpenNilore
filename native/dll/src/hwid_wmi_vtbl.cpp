@@ -13,6 +13,7 @@
 #include "openzen.h"
 #include "hwid_config.h"
 #include "nt_guard.h"
+#include "reentry_guard.h"
 #include "spoof_values.h"
 
 #pragma comment(lib, "oleaut32.lib")
@@ -38,18 +39,16 @@ std::atomic<bool> g_quiet{false};
 // file and calls FlushFileBuffers on every line), no VirtualAlloc, no walk of
 // the address space. A hook that stalls here does not look like a slow hook, it
 // looks like a frozen client.
-thread_local bool t_in_hook = false;
-
 struct HookScope {
     const bool outer;
-    HookScope() : outer(!t_in_hook) { t_in_hook = true; }
-    ~HookScope() { if (outer) t_in_hook = false; }
+    HookScope() : outer(openzen::reentry::enter(openzen::reentry::kSlotWmi)) {}
+    ~HookScope() { if (outer) openzen::reentry::leave(openzen::reentry::kSlotWmi); }
 };
 
 template <typename... A>
 void note(const char* fmt, A... a) {
     if (g_quiet.load(std::memory_order_relaxed)) return;
-    if (t_in_hook) return;   // never touch the disk from inside a COM call
+    if (openzen::reentry::inside(openzen::reentry::kSlotWmi)) return;
     openzen::log::info(fmt, a...);
 }
 
@@ -175,7 +174,7 @@ std::atomic<long> g_protect_restore_fail{0};
 
 void note_alloc_failure(const char* where) {
     const long n = ++g_alloc_fail;
-    if (n <= 3 && !t_in_hook) {
+    if (n <= 3 && !openzen::reentry::inside(openzen::reentry::kSlotWmi)) {
         openzen::log::error("WMI vtbl: BSTR allocation failed in %s (count=%ld); "
                             "the real value is passed through unchanged", where, n);
     }

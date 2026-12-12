@@ -29,11 +29,16 @@ bool read_spoof_switch(bool fallback) {
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return fallback;
 
-    char buf[4096] = {0};
+    // Read the whole file (capped). A fixed 4 KB buffer silently missed the
+    // switch whenever settings.json had grown past it, and the failure mode was
+    // invisible: the spoof stayed at its compiled-in default and the log said
+    // nothing about why.
+    static char buf[64 * 1024];
     DWORD read = 0;
     const BOOL ok = ReadFile(file, buf, sizeof buf - 1, &read, nullptr);
     CloseHandle(file);
     if (!ok || read == 0) return fallback;
+    buf[read] = 0;
 
     const char* key = std::strstr(buf, "\"hwidSpoof\"");
     if (!key) return fallback;
@@ -62,20 +67,65 @@ constexpr unsigned long long kIdentitySeed = 0;  // 0 = derive from the hardware
 Config make_config() {
     Config c;
     c.enabled = read_spoof_switch(kEnabled);
-    // wmi only.
+    // THE LIST BELOW IS THE WHOLE CONTRACT: a surface whose name is missing
+    // here is never armed, no matter what the rest of the module contains.
+    // (This is exactly how the WMI vtable spoof - the primary surface - sat
+    // unused as dead code while the list shipped as "smbios,net".)
     //
-    // It is the one surface that changes no executable byte anywhere. The MAC
-    // surface needs a code-level hook (its caller resolves the import itself,
-    // so an IAT patch never reaches it), and every session that had a signed
-    // module modified was flagged, while the session that ran with nothing
-    // modified was not. Given that evidence, 3 of the 6 collected fields -
-    // UUID, disk serial, board serial - are worth more than a 4th field bought
-    // with a modified image.
+    // THE LIST MUST BE ALL-OR-NOTHING, and that is the most important property
+    // of this file. Every identifier below is readable from more than one
+    // place, and spoof_values.h states the reason plainly: an anticheat does
+    // not need to prove a value is wrong, only that two values disagree.
     //
-    // The two CPU fields are left real regardless: ProcessorId is a CPUID dump
-    // and ProcessorNameString is the brand string from the same instruction.
-    // Faking either contradicts a `cpuid` the scanner can run in one line.
-    c.surfaces = L"smbios,net";
+    //   machine UUID  : WMI Win32_ComputerSystemProduct.UUID | SMBIOS type 1
+    //   BIOS serial   : WMI Win32_BIOS.SerialNumber          | SMBIOS type 1
+    //   board serial  : WMI Win32_BaseBoard.SerialNumber     | SMBIOS type 2
+    //   disk serial   : WMI Win32_DiskDrive.SerialNumber     | DeviceIoControl
+    //   volume serial : registry MountedDevices              | GetVolumeInformationW
+    //   MAC           : GetAdaptersAddresses                 | GetAdaptersInfo
+    //   MachineGuid   : registry only (no second source)
+    //
+    // "wmi only" is therefore NOT the stealthy subset it looks like: it fakes
+    // the WMI answer while SMBIOS still reports the real UUID, which is a
+    // contradiction. The old default ("smbios,net") had the same defect
+    // mirrored - fake SMBIOS, real WMI. Either every source of an identifier is
+    // faked or none is; anything in between is a stronger signal than no spoof.
+    //
+    //   wmi    COM dispatch-slot spoof. No executable byte touched, so a
+    //          prologue or code-integrity check has nothing to find.
+    //   wmipx  legacy COM proxy; only used when the vtable surface failed.
+    //   smbios GetSystemFirmwareTable - required for the UUID/serial pairs.
+    //   disk   DeviceIoControl + GetVolumeInformationW - same reason.
+    //   net    iphlpapi!GetAdaptersAddresses - MAC.
+    //   reg    MachineGuid / ProductId / ComputerName / registry volume serial
+    //          + HKLM\HARDWARE\DESCRIPTION\System\BIOS (BIOSVersion, VBE string,
+    //          board/system model). The anticheat imports RegCloseKey, i.e. it
+    //          does read the registry - a live MaxHook dump shows the firmware
+    //          strings cached in its working set.
+    //   wl     WinLicense licence record (WLProjectName / WLSoftwareName /
+    //          WLSoftwareVersion / WLProtectionDateTime) + the WinLicenseInstance
+    //          mutex. Not hardware, but the licence is machine-bound, so a
+    //          record written under the real id contradicts the spoofed one.
+    //   time   clock floor. WLProtectionDateTime makes the trial arithmetic
+    //          clock-dependent; a floor keeps it from underflowing without ever
+    //          moving the clock backwards.
+    //   drv    NtQuerySystemInformation(SystemModuleInformation) - drops the
+    //          protection driver from the module list, which is what
+    //          /checkprotection and WinLicenseDriverVersion read.
+    //
+    // Every surface except wmi/wmipx patches a live function and is therefore
+    // visible to a first-N-bytes hash of that function's prologue: a trampoline
+    // hides where the jump goes, not that the jump exists. That cost is accepted
+    // because the consistency win above is worth more.
+    //
+    // The two CPU fields stay real regardless: ProcessorId is a CPUID dump and
+    // ProcessorNameString is the brand string from the same instruction. Faking
+    // either contradicts a `cpuid` the scanner can run in one line.
+    //
+    // The order here mirrors install_hwid_surfaces(): clock first (so every
+    // later read lands on a stable time line), then the registry/identity
+    // surfaces, then the heavy COM one.
+    c.surfaces = L"time,reg,wl,smbios,drv,disk,net,wmi,wmipx";
     c.force_get_hook = false;
     c.verbose = false;
     c.seed = kIdentitySeed;

@@ -6,7 +6,6 @@ import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
-import net.minecraft.network.protocol.game.ServerboundSwingPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -29,7 +28,6 @@ import tech.nilore.events.impl.EventRespawn;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
-import tech.nilore.modules.impl.move.NoSlow;
 import tech.nilore.utils.AttackTracker;
 import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.rotation.Rotation;
@@ -51,7 +49,7 @@ public class Velocity extends Module {
    public final BooleanValue debugFails = ValueBuilder.create(this, "Debug Fails").setDefaultBooleanValue(false).build().getBooleanValue();
    public final BooleanValue showDelayHud = ValueBuilder.create(this, "Delay HUD").setDefaultBooleanValue(false).build().getBooleanValue();
    public final BooleanValue fireballCooldown = ValueBuilder.create(this, "Fireball Cooldown").setDefaultBooleanValue(true).build().getBooleanValue();
-   public final BooleanValue modernCombat = ValueBuilder.create(this, "1.9+").setDefaultBooleanValue(false).build().getBooleanValue();
+   public final BooleanValue delay = ValueBuilder.create(this, "Delay").setDefaultBooleanValue(true).build().getBooleanValue();
    public final BooleanValue waitForGround = ValueBuilder.create(this, "Delay Till Ground").setDefaultBooleanValue(false).build().getBooleanValue();
    public final FloatValue targetHorizontalSpeed = ValueBuilder.create(this, "Target Motion")
       .setDefaultFloatValue(0.15F)
@@ -90,9 +88,7 @@ public class Velocity extends Module {
    private void performActionAlt() {
       if (activeValue) {
          this.reductionTarget = null;
-         if (!NoSlow.activeValue) {
-            ServerPacketManager.setActive(false);
-         }
+         ServerPacketManager.setActive(false);
 
          activeValue = false;
          count = 0;
@@ -123,7 +119,7 @@ public class Velocity extends Module {
    @EventTarget
    public void onClientTick(EventClientTick event) {
       if (this.fireballCooldownTicks <= 0 && mc.player != null && mc.level != null) {
-         if (activeValue && ServerPacketManager.active && this.isValidEx()) {
+         if (activeValue && this.delay.getCurrentValue() && ServerPacketManager.active && this.isValidEx()) {
             Entity entity = this.getEntity();
             if (entity != null
                && RotationUtils.getClosestPoint(mc.player.getEyePosition(), Aura.target.getBoundingBox())
@@ -135,17 +131,20 @@ public class Velocity extends Module {
 
          if (count > 0) {
             count--;
-            if (this.modernCombat.getCurrentValue()) {
-               this.performActionDirect();
-            } else {
-               this.performActionSafe();
-            }
+            this.performActionSafe();
+         } else if (!this.delay.getCurrentValue() && activeValue) {
+            activeValue = false;
+            this.heldVelocityPacket = null;
          }
       }
    }
 
    private Entity getEntity() {
-      if (Aura.target == null) {
+      // Reference: an open screen (container, chat) means the crosshair the interact packet is sent
+      // with is not the one the hit was validated against, and the reference refuses the bonus hit
+      // outright there. Gating only the already-aimed branch left the rotation fallback able to
+      // return a target behind a screen and swing at it.
+      if (Aura.target == null || mc.player == null || mc.screen != null) {
          return null;
       }
 
@@ -157,8 +156,7 @@ public class Velocity extends Module {
       // 0.05 contact tolerance that rayHitsBox keeps for the placement helpers, so a graze the block
       // edge already stopped no longer counts as a hit.
       Rotation active = RotationManager.getActiveRotation();
-      boolean hovered = mc.screen == null
-              && RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, box);
+      boolean hovered = RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, box);
       if (!hovered) {
          Vec3 eye = mc.player.getEyePosition();
          Rotation rotation = RotationUtils.getRotations(eye, RotationUtils.getClosestPoint(eye, box));
@@ -257,29 +255,6 @@ public class Velocity extends Module {
       }
    }
 
-   private void performActionDirect() {
-      if (mc.player.getAttackStrengthScale(0.0F) < 1.0F) {
-         count = 1;
-      } else {
-         this.performActionImpl();
-         if (this.reductionTarget == null) {
-            this.reductionTarget = this.getEntity();
-         }
-
-         if (this.reductionTarget == null) {
-            this.performActionCustom();
-         } else {
-            PacketUtils.sendPacket(ServerboundInteractPacket.createAttackPacket(this.reductionTarget, false));
-            PacketUtils.sendPacket(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
-            mc.player.setDeltaMovement(mc.player.getDeltaMovement().multiply(0.6, 1.0, 0.6));
-            AttackTracker.INSTANCE.performAction();
-            Aura.resetAttackTimer();
-            this.applyText("1.9+ Reduced!");
-            this.reductionTarget = null;
-         }
-      }
-   }
-
    private void performActionSafe() {
       this.performActionImpl();
       if (this.reductionTarget == null) {
@@ -288,6 +263,11 @@ public class Velocity extends Module {
 
       if (this.reductionTarget != null) {
          if (mc.player.isSprinting()) {
+            Rotation server = RotationManager.getServerRotation();
+            if (server == null || !serverHitsBox(server.getYaw(), server.getPitch(), 3.0, this.reductionTarget)) {
+               this.reductionTarget = null;
+               return;
+            }
             PacketUtils.sendPacket(ServerboundInteractPacket.createAttackPacket(this.reductionTarget, mc.player.isShiftKeyDown()));
             mc.player.setDeltaMovement(mc.player.getDeltaMovement().multiply(0.6, 1.0, 0.6));
             mc.player.swing(InteractionHand.MAIN_HAND);
@@ -302,6 +282,31 @@ public class Velocity extends Module {
       } else {
          this.performActionCustom();
       }
+   }
+
+   private static boolean serverHitsBox(float yaw, float pitch, double range, Entity entity) {
+      AABB box = entity.getBoundingBox();
+      AABB previous = box.move(entity.xo - entity.getX(), entity.yo - entity.getY(), entity.zo - entity.getZ());
+      return rayHits(yaw, pitch, range, box) || rayHits(yaw, pitch, range, previous);
+   }
+
+   private static boolean rayHits(float yaw, float pitch, double range, AABB box) {
+      Vec3 eye = tech.nilore.asm.patch.impl.LocalPlayerPatch.hasLastSent
+         ? new Vec3(tech.nilore.asm.patch.impl.LocalPlayerPatch.lastSentX,
+                    tech.nilore.asm.patch.impl.LocalPlayerPatch.lastSentY + (mc.player.getEyeY() - mc.player.getY()),
+                    tech.nilore.asm.patch.impl.LocalPlayerPatch.lastSentZ)
+         : mc.player.getEyePosition();
+      Vec3 look = RotationUtils.getLook(yaw, pitch);
+      if (look.lengthSqr() < 1.0E-12) {
+         return false;
+      }
+      Vec3 end = eye.add(look.x * range, look.y * range, look.z * range);
+      java.util.Optional<Vec3> clip = box.inflate(-0.05).clip(eye, end);
+      if (clip.isEmpty()) {
+         return false;
+      }
+      double distance = clip.get().distanceTo(eye);
+      return distance >= 0.0 && distance <= range;
    }
 
    private void performActionCustom() {
@@ -329,7 +334,7 @@ public class Velocity extends Module {
          this.fireballCooldownTicks--;
          this.performActionAlt();
       } else {
-         if (activeValue) {
+         if (activeValue && this.delay.getCurrentValue()) {
             if (!ServerPacketManager.active) {
                this.performActionAlt();
                this.applyTextEx("Reset, reason: not desyncing.");
@@ -441,11 +446,15 @@ public class Velocity extends Module {
             && !this.isEatingGoldenApple()
             && new Vec3(motion.getMovement().x, 0.0, motion.getMovement().z).length()
                >= (double)this.targetHorizontalSpeed.getCurrentValue();
-         if (flag && !NoSlow.activeValue) {
+         if (flag) {
             activeValue = true;
             this.heldVelocityPacket = motion;
-            if (!ServerPacketManager.active) {
-               ServerPacketManager.performAction();
+            if (this.delay.getCurrentValue()) {
+               if (!ServerPacketManager.active) {
+                  ServerPacketManager.performAction();
+               }
+            } else {
+               count = this.computeInt(new Vec3(motion.getMovement().x, 0.0, motion.getMovement().z).length());
             }
          }
       }

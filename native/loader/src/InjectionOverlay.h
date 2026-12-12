@@ -33,7 +33,7 @@ public:
     void setCheckmarkProgress(qreal v) { checkmarkProgress_ = v; update(); }
 
 signals:
-    void completed(bool success, unsigned long pid);
+    void completed(bool success, unsigned long pid, QString detail, qint64 elapsedMs);
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -58,6 +58,7 @@ private:
     bool    injectDone_ = false;
     bool    injectOk_   = false;
     QString injectErr_;
+    qint64  elapsedMs_  = -1;
 
     QPropertyAnimation* spinnerAnim_ = nullptr;
 };

@@ -1,6 +1,7 @@
 #include "openzen.h"
 #include "jvmti_bridge.h"
 #include "generated_names.h"
+#include "reentry_guard.h"
 
 #include <atomic>
 #include <cstring>
@@ -26,7 +27,6 @@ namespace {
     bool g_bridge_ready = false;
     bool g_prepared = false;
 
-    thread_local bool t_in_hook = false;
 
     bool is_target(const char* name) {
         if (!name) return false;
@@ -45,9 +45,9 @@ namespace {
     }
 
     struct HookGuard {
-        bool& flag;
-        explicit HookGuard(bool& f) : flag(f) { flag = true; }
-        ~HookGuard() { flag = false; }
+        const bool outer;
+        HookGuard() : outer(openzen::reentry::enter(openzen::reentry::kSlotJvmti)) {}
+        ~HookGuard() { if (outer) openzen::reentry::leave(openzen::reentry::kSlotJvmti); }
     };
 
     void JNICALL class_file_load_hook(jvmtiEnv* jvmti, JNIEnv* env,
@@ -56,9 +56,9 @@ namespace {
                                       jint* new_class_data_len, unsigned char** new_class_data) {
         if (!name || !g_bridge || !g_transform) return;
         if (!is_target(name)) return;
-        if (t_in_hook) return;
+        if (openzen::reentry::inside(openzen::reentry::kSlotJvmti)) return;
 
-        HookGuard guard(t_in_hook);
+        HookGuard guard;
 
         jbyteArray input = env->NewByteArray(class_data_len);
         if (!input) { clear_pending(env, "NewByteArray"); return; }

@@ -6,6 +6,9 @@
 #include "hwid_firmware.h"
 #include "hwid_disk.h"
 #include "hwid_net.h"
+#include "hwid_drv.h"
+#include "hwid_time.h"
+#include "hwid_wl.h"
 #include "jni_probe.h"
 #include "jvmti_bridge.h"
 #include "nt_guard.h"
@@ -61,6 +64,11 @@ void log_profile() {
     openzen::log::info("  machine_guid      = %s", hwid::narrow_ascii(v.machine_guid).c_str());
     openzen::log::info("  processor_id      = %s (verbatim: CPUID)",
                        hwid::narrow_ascii(v.processor_id).c_str());
+    openzen::log::info("  bios_vendor       = %s", hwid::narrow_ascii(v.bios_vendor).c_str());
+    openzen::log::info("  bios_version      = %s", hwid::narrow_ascii(v.bios_version).c_str());
+    openzen::log::info("  vbe_string        = %s", hwid::narrow_ascii(v.vbe_string).c_str());
+    openzen::log::info("  wl_protection_dt  = %s (clock floor anchor)",
+                       hwid::narrow_ascii(v.wl_protection_time).c_str());
 }
 
 const char* self_build_stamp() {
@@ -109,6 +117,40 @@ void install_hwid_surfaces() {
     static std::atomic<bool> profile_logged{false};
     if (!profile_logged.exchange(true)) log_profile();
 
+    // The licence cache has to be pruned BEFORE any registry hook exists: it
+    // compares the stored values against the profile, and once hwid_hook is
+    // armed every read returns the profile no matter what is actually stored.
+    // A record written under the real machine id is a contradiction that
+    // predates the first hook, so no hook can repair it - it has to go.
+    if (hwid::surface_on("wl")) {
+        hwid::wl_reset_stale_cache();
+    }
+
+    // Clock first: every later read (including the licence checks that run
+    // while the other surfaces install) then lands on a stable time line.
+    if (hwid::surface_on("time")) {
+        report_install("clock floor (trial anchor)", hwid::install_time());
+    }
+    if (hwid::surface_on("reg")) {
+        report_install("registry (legacy)", hwid::install());
+    }
+    if (hwid::surface_on("wl")) {
+        report_install("WinLicense record/mutex", hwid::install_wl());
+    }
+    if (hwid::surface_on("smbios")) {
+        report_install("SMBIOS table (legacy)", hwid::install_firmware());
+    }
+    if (hwid::surface_on("drv")) {
+        report_install("driver list filter", hwid::install_driver_filter());
+    }
+    if (hwid::surface_on("disk")) {
+        report_install("disk IOCTL (legacy)", hwid::install_disk());
+    }
+    if (hwid::surface_on("net")) {
+        report_install("MAC (GetAdaptersAddresses)", hwid::install_net());
+    }
+    // The heavy COM surface goes last: it needs the provider reachable and it
+    // is the only one that can spend a noticeable amount of time probing.
     if (hwid::surface_on("wmi")) {
         int vtbl = hwid::install_wmi_vtbl();
         if (vtbl != hwid::kWmiVtblFull) {
@@ -119,18 +161,6 @@ void install_hwid_surfaces() {
         if (!hwid::wmi_vtbl_active() && hwid::surface_on("wmipx")) {
             report_install("WMI COM proxy (legacy)", hwid::install_wmi());
         }
-    }
-    if (hwid::surface_on("net")) {
-        report_install("MAC (GetAdaptersAddresses)", hwid::install_net());
-    }
-    if (hwid::surface_on("reg")) {
-        report_install("registry (legacy)", hwid::install());
-    }
-    if (hwid::surface_on("smbios")) {
-        report_install("SMBIOS table (legacy)", hwid::install_firmware());
-    }
-    if (hwid::surface_on("disk")) {
-        report_install("disk IOCTL (legacy)", hwid::install_disk());
     }
 
     openzen::log::info("HWID spoof armed: surfaces=%ls",
@@ -260,8 +290,6 @@ DWORD WINAPI inject_thread(LPVOID) {
         return 4;
     }
 
-    guarded_install_hwid_surfaces();
-
 
 
 #if defined(OPENZEN_DIAG_NO_JAVA)
@@ -303,10 +331,39 @@ DWORD WINAPI inject_thread(LPVOID) {
     return 0;
 }
 
+void register_manual_exceptions() {
+    HMODULE self = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&register_manual_exceptions), &self) &&
+        self) {
+        return;
+    }
+
+    auto* base = reinterpret_cast<BYTE*>(openzen::g_self_module);
+    if (!base) return;
+
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+
+    const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (dir.VirtualAddress == 0 || dir.Size < sizeof(RUNTIME_FUNCTION)) return;
+
+    auto* table = reinterpret_cast<PRUNTIME_FUNCTION>(base + dir.VirtualAddress);
+    const DWORD count = dir.Size / DWORD(sizeof(RUNTIME_FUNCTION));
+    if (RtlAddFunctionTable(table, count, reinterpret_cast<DWORD64>(base))) {
+        openzen::log::info("manual map: registered %lu exception entries", count);
+    } else {
+        openzen::log::error("manual map: RtlAddFunctionTable failed for %lu entries", count);
+    }
+}
+
 } // namespace
 
-DWORD WINAPI bootstrap_launcher(LPVOID) {
-    openzen::log::init();
+DWORD WINAPI bootstrap_launcher(LPVOID) {    openzen::log::init();
 
     for (int attempt = 0; attempt < 40; ++attempt) {
         HANDLE t = ntguard::spawn_hidden(inject_thread, nullptr);
@@ -328,6 +385,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             return TRUE;
         }
         openzen::g_self_module = module;
+        register_manual_exceptions();
         DisableThreadLibraryCalls(module);
         HANDLE t = CreateThread(nullptr, 0, bootstrap_launcher, nullptr, 0, nullptr);
         if (t) CloseHandle(t);

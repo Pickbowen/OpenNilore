@@ -6,7 +6,7 @@
 //
 // Why the hooks in inline_hook.cpp lose against a native anticheat:
 //
-//   target:   E9 <rel32>  ->  detour inside OpenZen.dll
+//   target:   E9 <rel32>  ->  detour inside OpenNilore.dll
 //
 // Two cheap checks kill that shape. (1) The prologue no longer matches the
 // vendor build, so a byte-hash of the first N bytes fails. (2) The jmp target

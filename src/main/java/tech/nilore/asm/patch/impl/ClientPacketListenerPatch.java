@@ -1,13 +1,16 @@
 package tech.nilore.asm.patch.impl;
 
 import java.io.IOException;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import tech.nilore.Nilore;
+import tech.nilore.asm.patch.access.Access;
 import tech.nilore.asm.patch.annotation.At;
 import tech.nilore.asm.patch.annotation.Inject;
 import tech.nilore.asm.patch.annotation.Patch;
@@ -18,8 +21,11 @@ import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventGlobalPacket;
 import tech.nilore.events.impl.EventServerSetPosition;
+import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.utils.HttpUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
+import tech.nilore.utils.rotation.Rotation;
+import tech.nilore.utils.rotation.RotationManager;
 
 /**
  * Login / teleport hooks, formerly {@code tech.mixin.MixinClientPacketListener}.
@@ -29,7 +35,58 @@ import tech.nilore.utils.movement.MovementFreezeManager;
  */
 @Patch(ClientPacketListener.class)
 public final class ClientPacketListenerPatch {
+    private static float savedYaw;
+    private static float savedPitch;
+    private static boolean restoreRotation;
+
     private ClientPacketListenerPatch() {
+    }
+
+    @Inject(
+            method = "handleMovePlayer",
+            desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerPositionPacket;)V",
+            at = @At(
+                    value = At.Type.BEFORE_INVOKE,
+                    method = "net/minecraft/client/multiplayer/ClientPacketListener/setValuesFromPositionPacket",
+                    desc = "(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;Lnet/minecraft/world/entity/Entity;Z)Z"
+            )
+    )
+    public static void onBeforePositionUpdate(ClientPacketListener listener, ClientboundPlayerPositionPacket packet,
+                                              CallbackInfo callbackInfo) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null || Nilore.getInstance() == null) {
+            return;
+        }
+        restoreRotation = true;
+        savedYaw = player.getYRot();
+        savedPitch = player.getXRot();
+        Rotation rotation = RotationManager.currentRotation != null
+                ? RotationManager.currentRotation
+                : new Rotation(player.getYRot(), player.getXRot());
+        Rotation server = RotationManager.getServerRotation();
+        player.setYRot(Disabler.normalizeYawDiff(rotation.getYaw(), server == null ? rotation.getYaw() : server.getYaw()));
+        player.setXRot(rotation.getPitch());
+    }
+
+    @Inject(
+            method = "handleMovePlayer",
+            desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerPositionPacket;)V",
+            at = @At(At.Type.TAIL)
+    )
+    public static void onHandleMovePlayerTail(ClientPacketListener listener, ClientboundPlayerPositionPacket packet,
+                                              CallbackInfo callbackInfo) {
+        if (!restoreRotation) {
+            return;
+        }
+        restoreRotation = false;
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            return;
+        }
+        Access.set(player, "yRotLast", player.getYRot());
+        Access.set(player, "xRotLast", player.getXRot());
+        player.setYRot(savedYaw);
+        player.setXRot(savedPitch);
     }
 
     @WrapInvoke(

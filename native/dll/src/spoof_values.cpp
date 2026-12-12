@@ -100,7 +100,11 @@ std::wstring read_reg_string(HKEY root, const wchar_t* subkey, const wchar_t* na
     std::wstring out;
     if (RegQueryValueExW(key, name, nullptr, &type,
                          reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS &&
-        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        (type == REG_SZ || type == REG_EXPAND_SZ || type == REG_MULTI_SZ)) {
+        // REG_MULTI_SZ: assign() stops at the first NUL, which is exactly the
+        // first entry. VideoBiosVersion ships in that form ("VEBOOT=..."), and
+        // rejecting it here is why the firmware surface had nothing to derive
+        // from on every machine that reports it as a list.
         out.assign(buf);
     }
     RegCloseKey(key);
@@ -304,6 +308,21 @@ RealValues collect_real() {
     r.processor_id = cpuid_processor_id();
     r.machine_guid = read_reg_string(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography",
                                      L"MachineGuid");
+
+    // Firmware strings. These are the values MaxHook caches in its working set
+    // after injection, so they are also the values the registry surface must
+    // answer with. bios_ok records whether the machine gave us anything to keep
+    // the shape of; when it did not, the derived set falls back to a generic AMI
+    // identity rather than emitting an empty string (an empty BIOSVersion is a
+    // stronger signal than a wrong one).
+    {
+        const wchar_t* kBios = L"HARDWARE\\DESCRIPTION\\System\\BIOS";
+        r.bios_vendor = read_reg_string(HKEY_LOCAL_MACHINE, kBios, L"BIOSVendor");
+        r.bios_version = read_reg_string(HKEY_LOCAL_MACHINE, kBios, L"BIOSVersion");
+        r.bios_release_date = read_reg_string(HKEY_LOCAL_MACHINE, kBios, L"BIOSReleaseDate");
+        r.vbe_string = read_reg_string(HKEY_LOCAL_MACHINE, kBios, L"VideoBiosVersion");
+        r.bios_ok = !r.bios_vendor.empty() || !r.bios_version.empty();
+    }
     return r;
 }
 
@@ -469,6 +488,30 @@ std::wstring derive_computer_name(const std::wstring& real, Rng& rng) {
     return reshape(s, keep, rng, L"DESKTOP-ABCDEFG");
 }
 
+// "VEBOOT=2666496  NOVA": a VBE option string is KEY=NUMBER, one or two
+// spaces, then a flag token. Reseeding it means keeping the key and the flag
+// and moving only the number - a reshape() of the whole string would put
+// letters where the parser expects digits and produce something no video BIOS
+// ever emitted.
+std::wstring derive_vbe_string(const std::wstring& real, Rng& rng) {
+    std::wstring key = L"VEBOOT";
+    std::wstring flag = L"NOVA";
+    const size_t eq = real.find(L'=');
+    if (eq != std::wstring::npos) {
+        key = real.substr(0, eq);
+        const size_t sp = real.find(L' ', eq);
+        if (sp != std::wstring::npos) {
+            size_t k = sp;
+            while (k < real.size() && real[k] == L' ') ++k;
+            if (k < real.size()) flag = real.substr(k);
+        }
+    }
+    wchar_t num[16] = {0};
+    const unsigned value = static_cast<unsigned>(rng.below(4194304u));
+    std::swprintf(num, sizeof num / sizeof num[0], L"%u", value);
+    return key + L"=" + num + L"  " + flag;
+}
+
 SpoofValues build(const RealValues& r) {
     uint64_t seed = 0x5A17C3E9D4B21107ull;
     hash_mix(seed, r.product_uuid);
@@ -558,6 +601,36 @@ SpoofValues build(const RealValues& r) {
 
     // CPUID cannot be spoofed from user mode; report the real value.
     v.processor_id = r.processor_id;
+
+    // Firmware strings. Vendor stays verbatim for the same reason the board
+    // manufacturer does: it is the brand every other string already implies.
+    // The version keeps its vendor prefix ("American Megatrends - ") and
+    // reseeds only the trailing version token, which is the field that really
+    // differs between two boards of one model.
+    v.bios_vendor = r.bios_vendor.empty() ? L"American Megatrends Inc." : r.bios_vendor;
+    {
+        std::wstring real = r.bios_version;
+        if (real.empty()) real = L"American Megatrends - 5001B";
+        const size_t keep = real.size() > 6 ? real.size() - 5 : 0;
+        v.bios_version = reshape(real, keep, rng, L"0123456789ABCDEF");
+    }
+    // The release date stays verbatim: it is a date, and a reseeded one is
+    // either an invalid calendar value or contradicts the board's own
+    // production window - both are contradictions, which is what we are here
+    // to avoid.
+    v.bios_release_date = r.bios_release_date;
+    v.vbe_string = derive_vbe_string(r.vbe_string, rng);
+
+    // WinLicense record. These name the product rather than the machine, so
+    // they are constants: two runs must agree, and the license record is
+    // checked against the build it was issued for, not derived per machine.
+    // WLProtectionDateTime anchors the trial clock, so it is pinned to a fixed
+    // instant in the past - a value in the future makes the remaining-days
+    // arithmetic underflow instead of reading as "fresh install".
+    v.wl_project = L"Nilore";
+    v.wl_software_name = L"Nilore";
+    v.wl_software_version = L"1.0.0";
+    v.wl_protection_time = L"01/01/2026 00:00:00";
     return v;
 }
 

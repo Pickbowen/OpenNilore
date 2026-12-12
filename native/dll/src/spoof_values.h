@@ -48,12 +48,40 @@ struct SpoofValues {
     std::wstring baseboard_product;       // verbatim
     std::wstring baseboard_version;       // verbatim
 
+    // ---- registry firmware surface --------------------------------------
+    //
+    // HKLM\HARDWARE\DESCRIPTION\System\BIOS. MaxHook reads these through
+    // RegQueryValueExW / RegGetValueW and caches the strings - a live dump of
+    // its working set showed "American Megatrends - 5001B" and
+    // "VEBOOT=2666496  NOVA" sitting in the collected-values buffer.
+    //
+    // They describe the same chip as the SMBIOS table below, so faking one and
+    // leaving the other real is exactly the contradiction this module exists to
+    // avoid: the registry read and GetSystemFirmwareTable('RSMB') are two
+    // sources for one BIOS.
+    std::wstring bios_vendor;        // "American Megatrends Inc."
+    std::wstring bios_version;       // "American Megatrends - 5001B"
+    std::wstring bios_release_date;  // "07/15/2021"
+    std::wstring vbe_string;         // VideoBiosVersion, "VEBOOT=2666496  NOVA"
+
     // ---- storage --------------------------------------------------------
     std::wstring disk_serial;        // same length/alphabet as the real one
     std::wstring disk_model;         // verbatim
 
     // ---- CPU ------------------------------------------------------------
     std::wstring processor_id;       // verbatim: CPUID is readable by the scanner
+
+    // ---- WinLicense license surface -------------------------------------
+    //
+    // Not hardware, but MaxHook binds its license record to the same "one
+    // machine" set: WLProjectName / WLSoftwareName / WLSoftwareVersion name the
+    // product and WLProtectionDateTime anchors the trial clock. These are
+    // constants on purpose - a value that changes between runs is a stronger
+    // signal than a value that is merely not the real one.
+    std::wstring wl_project;
+    std::wstring wl_software_name;
+    std::wstring wl_software_version;
+    std::wstring wl_protection_time;
 };
 
 const SpoofValues& values();
@@ -75,8 +103,15 @@ struct RealValues {
     std::wstring disk_model;
     std::wstring processor_id;
     std::wstring machine_guid;
+    // Firmware strings as the machine really reports them, so the fake keeps
+    // the vendor prefix and the field shape instead of inventing a chip.
+    std::wstring bios_vendor;
+    std::wstring bios_version;
+    std::wstring bios_release_date;
+    std::wstring vbe_string;
     bool smbios_ok = false;
     bool disk_ok = false;
+    bool bios_ok = false;      // HARDWARE\DESCRIPTION\System\BIOS was readable
 };
 const RealValues& real();
 

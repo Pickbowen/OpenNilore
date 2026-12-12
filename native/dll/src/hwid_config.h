@@ -16,15 +16,18 @@ namespace hwid {
 
 struct Config {
     bool enabled = true;
-    // Only the vtable surface is on by default.
+    // Must match make_config() in hwid_config.cpp; that function is the one
+    // that actually decides. Kept in sync so a reader of this header is not
+    // misled about which surfaces are armed.
     //
-    // It is the one surface that touches no executable byte anywhere: the
-    // spoof lives in a COM dispatch slot, so a code-integrity or prologue check
-    // has nothing to find. Every other surface is a patch on a live function,
-    // and `net` in particular patches GetAdaptersAddresses - an import the
-    // anticheat lists itself - which is the one artifact worth not leaving
-    // behind unless MAC spoofing is actually needed.
-    std::wstring surfaces = L"smbios,net";
+    // "wmi"/"wmipx" touch no executable byte: the spoof lives in a COM dispatch
+    // slot, so a code-integrity or prologue check finds nothing. Every other
+    // surface patches a live function and is visible to a prologue byte-hash.
+    //
+    // The list must stay all-or-nothing: faking one source of an identifier
+    // while another source still reports the real value is a contradiction, and
+    // spotting a contradiction is all an anticheat needs.
+    std::wstring surfaces = L"wmi,wmipx,smbios,net,reg,disk";
     bool force_get_hook = false;   // skip in-place Put, intercept Get directly
     bool verbose = false;          // log every hook decision
 

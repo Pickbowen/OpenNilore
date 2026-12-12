@@ -57,12 +57,6 @@ public final class PlayerPatch {
             invocation.call();
             return;
         }
-        // KeepSprint level one (reference KeepSprint.canKeepSprint): with no knockback enchant the
-        // attack never actually stops the sprint, so the client must not apply the attack slowdown
-        // either — a client-side damp the server does not predict is a simulation offset per swing.
-        if (Aura.canKeepSprint()) {
-            return;
-        }
         if (Nilore.getInstance() != null) {
             EventAttackSlowdown event = new EventAttackSlowdown();
             Nilore.getInstance().getEventManager().call(event);
@@ -86,23 +80,18 @@ public final class PlayerPatch {
             invocation.call();
             return;
         }
-        // Reference (MixinPlayerEntity#hookSlowSprint): while the aura keeps sprint, the attack's
-        // sprint reset is replaced by "stay sprinting". The aura stops sprint itself one tick
-        // before the swing, so only that deliberate stop ever reaches the server.
+        if (Aura.sprintStopTicks > 0) {
+            invocation.args().set(0, false);
+            invocation.call();
+            return;
+        }
+        if (Boolean.FALSE.equals(invocation.args().isEmpty() ? null : invocation.args().get(0))
+                && (Aura.canKeepSprint() || Aura.keepSprintEnabled())) {
+            invocation.call();
+            Minecraft.getInstance().options.keySprint.setDown(true);
+            return;
+        }
         if (Nilore.getInstance() != null) {
-            Object sprinting = invocation.args().isEmpty() ? null : invocation.args().get(0);
-            if (Boolean.FALSE.equals(sprinting)) {
-                // Level one (reference KeepSprint.canKeepSprint): swallow the stop entirely, the call
-                // never reaches setSprinting at all.
-                if (Aura.canKeepSprint()) {
-                    return;
-                }
-                // Level two (reference KillAura.keepSprint): rewrite the argument to true, so an
-                // enchanted weapon still keeps the sprint through the attack.
-                if (Aura.keepSprintEnabled()) {
-                    invocation.args().set(0, true);
-                }
-            }
             EventAttackSlowdown event = new EventAttackSlowdown();
             Nilore.getInstance().getEventManager().call(event);
             if (event.isCancelled()) {

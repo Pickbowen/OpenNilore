@@ -2,6 +2,7 @@
 #include "SplashScreen.h"
 #include "UiTheme.h"
 #include "autoquit.h"
+#include "diag_log.h"
 #include "inject_support.h"
 
 #include <QApplication>
@@ -14,6 +15,7 @@ int main(int argc, char** argv) {
     // user then sees only "access denied" several screens later. Failure is not
     // fatal - the loader still runs, and the injection path explains what to fix.
     loader::enable_debug_privilege();
+    loader::diag::start();
 
     // Debug-only: if the env var is set, auto-quit 1.2 s after the event loop
     // starts so the process can be launched non-interactively and observed

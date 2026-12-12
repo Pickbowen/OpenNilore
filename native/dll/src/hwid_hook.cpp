@@ -79,17 +79,17 @@ NtQueryKey_t nt_query_key() {
 
 bool key_path_matches(HKEY key, const wchar_t* suffix) {
     NtQueryKey_t fn = nt_query_key();
-    if (!fn || !key) return true;   // cannot verify -> keep the historical behaviour
+    if (!fn || !key) return false;
     ULONG size = 0;
     fn(key, kKeyNameInformation, nullptr, 0, &size);
-    if (size == 0 || size > 8 * 1024) return true;
+    if (size == 0 || size > 8 * 1024) return false;
     std::vector<BYTE> buf(size + sizeof(WCHAR) * 2);
     ULONG got = 0;
     if (fn(key, kKeyNameInformation, buf.data(), static_cast<ULONG>(buf.size()), &got) < 0) {
-        return true;
+        return false;
     }
     auto* info = reinterpret_cast<KeyNameInfo*>(buf.data());
-    if (info->NameLength == 0) return true;
+    if (info->NameLength == 0) return false;
     std::wstring path(info->Name, info->NameLength / sizeof(WCHAR));
     size_t n = wcslen(suffix);
     if (path.size() < n) return false;
@@ -114,6 +114,38 @@ const std::wstring* pick_fake(HKEY key, LPCWSTR name) {
     if (_wcsicmp(name, L"VolumeSerialNumber") == 0) {
         return key_path_matches(key, L"\\REGISTRY\\MACHINE\\SYSTEM\\MOUNTEDDEVICES")
                 ? &v.volume_serial : nullptr;
+    }
+
+    // Firmware surface: HKLM\HARDWARE\DESCRIPTION\System\BIOS.
+    //
+    // MaxHook reads this key directly (RegQueryValueExW) and caches the strings
+    // in its working set, so leaving it real while GetSystemFirmwareTable is
+    // faked hands it two descriptions of one chip. The board/system entries are
+    // the verbatim model strings the SMBIOS table also carries; only the serial
+    // and the version token are derived.
+    if (key_path_matches(key, L"\\HARDWARE\\DESCRIPTION\\SYSTEM\\BIOS")) {
+        if (_wcsicmp(name, L"BIOSVendor") == 0) return &v.bios_vendor;
+        if (_wcsicmp(name, L"BIOSVersion") == 0) return &v.bios_version;
+        if (_wcsicmp(name, L"BIOSReleaseDate") == 0) return &v.bios_release_date;
+        if (_wcsicmp(name, L"VideoBiosVersion") == 0) return &v.vbe_string;
+        if (_wcsicmp(name, L"BaseBoardManufacturer") == 0) return &v.baseboard_manufacturer;
+        if (_wcsicmp(name, L"BaseBoardProduct") == 0) return &v.baseboard_product;
+        if (_wcsicmp(name, L"BaseBoardVersion") == 0) return &v.baseboard_version;
+        if (_wcsicmp(name, L"SystemManufacturer") == 0) return &v.product_vendor;
+        if (_wcsicmp(name, L"SystemProductName") == 0) return &v.product_name;
+        if (_wcsicmp(name, L"SystemVersion") == 0) return &v.product_version;
+    }
+
+    // WinLicense license record. Matching on the suffix covers both hives
+    // (HKLM and HKCU write the same Software\WinLicense path). The values are
+    // constants from the profile: they name the product, and the trial clock
+    // has to agree with the frozen time surface in hwid_time.cpp.
+    if (key_path_matches(key, L"\\SOFTWARE\\WINLICENSE") ||
+        key_path_matches(key, L"\\SOFTWARE\\WLKT")) {
+        if (_wcsicmp(name, L"WLProjectName") == 0) return &v.wl_project;
+        if (_wcsicmp(name, L"WLSoftwareName") == 0) return &v.wl_software_name;
+        if (_wcsicmp(name, L"WLSoftwareVersion") == 0) return &v.wl_software_version;
+        if (_wcsicmp(name, L"WLProtectionDateTime") == 0) return &v.wl_protection_time;
     }
     return nullptr;
 }
@@ -157,6 +189,28 @@ const std::wstring* pick_fake_subkey(const wchar_t* subkey, LPCWSTR name) {
     if (_wcsicmp(name, L"ComputerName") == 0) {
         return subkey_ends_with(subkey, L"COMPUTERNAME\\COMPUTERNAME")
                    ? &v.computer_name : nullptr;
+    }
+    // Same two surfaces as pick_fake(), reached through RegGetValueW. MaxHook
+    // is known to use this entry point for MachineGuid, and there is no reason
+    // to assume the firmware reads go through the other one.
+    if (subkey_ends_with(subkey, L"HARDWARE\\DESCRIPTION\\SYSTEM\\BIOS")) {
+        if (_wcsicmp(name, L"BIOSVendor") == 0) return &v.bios_vendor;
+        if (_wcsicmp(name, L"BIOSVersion") == 0) return &v.bios_version;
+        if (_wcsicmp(name, L"BIOSReleaseDate") == 0) return &v.bios_release_date;
+        if (_wcsicmp(name, L"VideoBiosVersion") == 0) return &v.vbe_string;
+        if (_wcsicmp(name, L"BaseBoardManufacturer") == 0) return &v.baseboard_manufacturer;
+        if (_wcsicmp(name, L"BaseBoardProduct") == 0) return &v.baseboard_product;
+        if (_wcsicmp(name, L"BaseBoardVersion") == 0) return &v.baseboard_version;
+        if (_wcsicmp(name, L"SystemManufacturer") == 0) return &v.product_vendor;
+        if (_wcsicmp(name, L"SystemProductName") == 0) return &v.product_name;
+        if (_wcsicmp(name, L"SystemVersion") == 0) return &v.product_version;
+    }
+    if (subkey_ends_with(subkey, L"SOFTWARE\\WINLICENSE") ||
+        subkey_ends_with(subkey, L"SOFTWARE\\WLKT")) {
+        if (_wcsicmp(name, L"WLProjectName") == 0) return &v.wl_project;
+        if (_wcsicmp(name, L"WLSoftwareName") == 0) return &v.wl_software_name;
+        if (_wcsicmp(name, L"WLSoftwareVersion") == 0) return &v.wl_software_version;
+        if (_wcsicmp(name, L"WLProtectionDateTime") == 0) return &v.wl_protection_time;
     }
     return nullptr;
 }

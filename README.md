@@ -7,7 +7,7 @@ OpenNilore 有两条独立的载入路径，但跑的是**同一份 Java 客户�
 | 路径 | 载入方式 | 用途 |
 | --- | --- | --- |
 | **Mod / 开发路径** | `./gradlew runClient`，jar 同时作为 `-javaagent` | 本地调试、改代码 |
-| **注入路径** | `OpenNiloreLoader.exe` 把 `OpenZen.dll` 手动映射进 `javaw.exe`，DLL 再把 jar 注入 JVM | 对已启动的游戏进程使用 |
+| **注入路径** | `OpenNiloreLoader.exe` 把 `OpenNilore.dll` 手动映射进 `javaw.exe`，DLL 再把 jar 注入 JVM | 对已启动的游戏进程使用 |
 
 两条路径最终都汇到 `PatchBootstrap.install()`：自研的 ASM 字节码注入框架在目标类加载/重转换时改写 `Minecraft` 等类，客户端本体由 `Minecraft.tick` 的 prologue 惰性 bootstrap。**没有 Mixin**，31 个原 Mixin 已一对一改写为 `tech.nilore.asm.patch.impl` 下的 patch。
 
@@ -22,7 +22,7 @@ OpenNilore 有两条独立的载入路径，但跑的是**同一份 Java 客户�
 │   └── ...
 ├── native/
 │   ├── CMakeLists.txt            # C++17 + /MT 静态 CRT，需要 JAVA_HOME 的 jni.h / jvmti.h
-│   ├── dll/                      # 被注入的 OpenZen.dll（JNI + JVMTI）
+│   ├── dll/                      # 被注入的 OpenNilore.dll（JNI + JVMTI）
 │   └── loader/                   # Qt6 Widgets GUI 注入器 OpenNiloreLoader.exe
 └── docs/                         # asm-patch-framework / native-injector / commands-and-configs
 ```
@@ -35,7 +35,7 @@ OpenNilore 有两条独立的载入路径，但跑的是**同一份 Java 客户�
 
 ### 1. Loader：手动映射，DLL 不落盘
 
-`OpenNiloreLoader.exe` 里以 `RCDATA` 资源嵌着 `OpenZen.dll`（见 `native/loader/res/loader.rc`），所以分发只有一个 exe。
+`OpenNiloreLoader.exe` 里以 `RCDATA` 资源嵌着 `OpenNilore.dll`（见 `native/loader/res/loader.rc`），所以分发只有一个 exe。
 
 `native/loader/src/injector.cpp` → `manual_map.cpp` 的流程：
 
@@ -122,7 +122,7 @@ Release 构建（`OPENZEN_RELEASE=1`）**没有** `java.lang.instrument` 回退�
 
 | 产物 | 说明 |
 | --- | --- |
-| `native/build/dll/Release/OpenZen.dll` | 内嵌混淆后的 `nilore.jar`（`IDR_NILORE_JAR` RCDATA） |
+| `native/build/dll/Release/OpenNilore.dll` | 内嵌混淆后的 `nilore.jar`（`IDR_NILORE_JAR` RCDATA） |
 | `native/build/loader/Release/OpenNiloreLoader.exe` | Qt6 GUI 注入器，DLL 以 RCDATA 嵌在 exe 里 |
 | `build/dist/OpenNiloreLoader.exe` | 最终分发物，单文件 |
 
