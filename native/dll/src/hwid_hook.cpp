@@ -150,6 +150,55 @@ const std::wstring* pick_fake(HKEY key, LPCWSTR name) {
     return nullptr;
 }
 
+// VideoBiosVersion is stored as REG_MULTI_SZ on every machine that reports it
+// (it is a list of VBE option strings). Answering REG_SZ for that value hands
+// the caller a buffer it will parse as a list - it reads past the single string
+// into whatever follows. Everything else here really is REG_SZ.
+bool is_multi_sz_value(LPCWSTR name) {
+    return name && _wcsicmp(name, L"VideoBiosVersion") == 0;
+}
+
+// Writes a wstring as either REG_SZ or REG_MULTI_SZ, honouring the caller's
+// size probe. Returns the status the caller should see.
+LSTATUS deliver_string(const std::wstring& value, bool multi_sz,
+                       LPDWORD type, PVOID data, LPDWORD cb_data) {
+    const DWORD chars = static_cast<DWORD>(value.size());
+    if (multi_sz) {
+        // REG_MULTI_SZ layout: <string>\0\0, so one entry plus the extra
+        // terminator. Size is in bytes and must cover both terminators.
+        const DWORD need = (chars + 2) * static_cast<DWORD>(sizeof(wchar_t));
+        if (type) *type = REG_MULTI_SZ;
+        if (!data) {
+            if (cb_data) *cb_data = need;
+            return ERROR_SUCCESS;
+        }
+        if (cb_data && *cb_data >= need) {
+            wchar_t* dst = static_cast<wchar_t*>(data);
+            std::memcpy(dst, value.c_str(), chars * sizeof(wchar_t));
+            dst[chars] = L'\0';
+            dst[chars + 1] = L'\0';
+            *cb_data = need;
+            return ERROR_SUCCESS;
+        }
+        if (cb_data) *cb_data = need;
+        return ERROR_MORE_DATA;
+    }
+
+    const DWORD need = (chars + 1) * static_cast<DWORD>(sizeof(wchar_t));
+    if (type) *type = REG_SZ;
+    if (!data) {
+        if (cb_data) *cb_data = need;
+        return ERROR_SUCCESS;
+    }
+    if (cb_data && *cb_data >= need) {
+        std::memcpy(data, value.c_str(), need);
+        *cb_data = need;
+        return ERROR_SUCCESS;
+    }
+    if (cb_data) *cb_data = need;
+    return ERROR_MORE_DATA;
+}
+
 RegQueryValueExW_t real_reg_query();
 
 // MaxHook reads MachineGuid through RegGetValueW, whose implementation never
@@ -221,19 +270,7 @@ LSTATUS WINAPI HookRegGetValueW(HKEY key, LPCWSTR subkey, LPCWSTR name, DWORD fl
     if (name && subkey) {
         const std::wstring* fake = pick_fake_subkey(subkey, name);
         if (fake && !fake->empty()) {
-            DWORD need = static_cast<DWORD>((fake->size() + 1) * sizeof(wchar_t));
-            if (type) *type = REG_SZ;
-            if (!data) {
-                if (cbData) *cbData = need;
-                return ERROR_SUCCESS;
-            }
-            if (cbData && *cbData >= need) {
-                std::memcpy(data, fake->c_str(), need);
-                *cbData = need;
-                return ERROR_SUCCESS;
-            }
-            if (cbData) *cbData = need;
-            return ERROR_MORE_DATA;
+            return deliver_string(*fake, is_multi_sz_value(name), type, data, cbData);
         }
     }
     RegGetValueW_t real = real_reg_get();
@@ -253,19 +290,7 @@ LSTATUS WINAPI HookRegQueryValueExW(
     if (name) {
         const std::wstring* fake = pick_fake(key, name);
         if (fake && !fake->empty()) {
-            DWORD need = static_cast<DWORD>((fake->size() + 1) * sizeof(wchar_t));
-            if (type) *type = REG_SZ;
-            if (!data) {
-                if (cbData) *cbData = need;
-                return ERROR_SUCCESS;
-            }
-            if (cbData && *cbData >= need) {
-                std::memcpy(data, fake->c_str(), need);
-                *cbData = need;
-                return ERROR_SUCCESS;
-            }
-            if (cbData) *cbData = need;
-            return ERROR_MORE_DATA;
+            return deliver_string(*fake, is_multi_sz_value(name), type, data, cbData);
         }
     }
     RegQueryValueExW_t real = real_reg_query();

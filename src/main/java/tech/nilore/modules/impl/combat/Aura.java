@@ -592,8 +592,11 @@ public class Aura extends Module {
          return;
       }
 
+      if (!this.doAttack()) {
+         return;
+      }
+
       this.attackReady = false;
-      this.doAttack();
       CpsManager.click();
       this.lastAttackMs = System.currentTimeMillis();
 
@@ -664,9 +667,9 @@ public class Aura extends Module {
       return target;
    }
 
-   public void doAttack() {
+   public boolean doAttack() {
       if (targets.isEmpty() || this.target == null) {
-         return;
+         return false;
       }
 
       // The swing always lands on the selected target. Swinging at whatever the crosshair happens to
@@ -674,7 +677,7 @@ public class Aura extends Module {
       // as a target and skipping the target bookkeeping leaves the switch state one hit behind.
       if (AntiBots.isBot(this.target)) {
          ChatUtils.addChatMessage("Attacking Bot!");
-         return;
+         return false;
       }
 
       if (this.multi.getCurrentValue()) {
@@ -684,21 +687,26 @@ public class Aura extends Module {
          for (Entity entity : targets) {
             // Gate on the aimed ray actually entering the box. A distance test accepts targets the
             // server resolves as misses, which is what shows up as a hitbox or reach report.
-            if (RotationUtils.rayHitsBox(aim.x, aim.y, 3.0, entity.getBoundingBox())) {
+            if (RotationUtils.canAttack(aim.x, aim.y, entity.getBoundingBox())) {
                this.attackEntity(entity);
                if (++attacked >= 2) {
                   break;
                }
             }
          }
-      } else {
-         // Attack range is the server's reach, not the aim range: aiming may legitimately point at a
-         // target five blocks away, swinging at it does not.
-         Vector2f aim = attackRotation();
-         if (RotationUtils.rayHitsBox(aim.x, aim.y, 3.0, this.target.getBoundingBox())) {
-            this.attackEntity(this.target);
-         }
+
+         return attacked > 0;
       }
+
+      // Attack range is the server's reach, not the aim range: aiming may legitimately point at a
+      // target five blocks away, swinging at it does not.
+      Vector2f aim = attackRotation();
+      if (!RotationUtils.canAttack(aim.x, aim.y, this.target.getBoundingBox())) {
+         return false;
+      }
+
+      this.attackEntity(this.target);
+      return true;
    }
 
    public void updateAttackTargets() {

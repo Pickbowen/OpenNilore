@@ -98,15 +98,24 @@ void WINAPI HookGetLocalTime(LPSYSTEMTIME out) {
     if (g_real_local) g_real_local(out);
     if (!out) return;
     const SYSTEMTIME& floor = frozen_local();
-    // Compare the local-time tuple directly: converting a local SYSTEMTIME with
-    // SystemTimeToFileTime would reinterpret it as UTC and shift the floor by
-    // the timezone offset, which is exactly the kind of off-by-hours value a
-    // licence check notices.
+    // Full tuple comparison. The first version compared only the date and let
+    // same-day reads before the floor through, which is exactly the window a
+    // trial check cares about (it reads the clock in seconds, not days).
+    // Never convert a local SYSTEMTIME with SystemTimeToFileTime here: that
+    // API reinterprets it as UTC and shifts the floor by the timezone offset.
     const bool earlier =
-        out->wYear < floor.wYear ||
-        (out->wYear == floor.wYear && out->wMonth < floor.wMonth) ||
-        (out->wYear == floor.wYear && out->wMonth == floor.wMonth &&
-         out->wDay < floor.wDay);
+        out->wYear  < floor.wYear  ||
+        (out->wYear  == floor.wYear  && out->wMonth   < floor.wMonth)  ||
+        (out->wYear  == floor.wYear  && out->wMonth   == floor.wMonth &&
+         out->wDay   < floor.wDay)   ||
+        (out->wYear  == floor.wYear  && out->wMonth   == floor.wMonth &&
+         out->wDay   == floor.wDay   && out->wHour    < floor.wHour)   ||
+        (out->wYear  == floor.wYear  && out->wMonth   == floor.wMonth &&
+         out->wDay   == floor.wDay   && out->wHour    == floor.wHour &&
+         out->wMinute < floor.wMinute) ||
+        (out->wYear  == floor.wYear  && out->wMonth   == floor.wMonth &&
+         out->wDay   == floor.wDay   && out->wHour    == floor.wHour &&
+         out->wMinute == floor.wMinute && out->wSecond < floor.wSecond);
     if (earlier) {
         note("GetLocalTime", g_seen_local);
         *out = floor;

@@ -3,6 +3,7 @@ package tech.nilore.utils.rotation;
 import tech.nilore.utils.MathHelper;
 import tech.nilore.utils.MathUtils;
 import tech.nilore.utils.Vector2f;
+import tech.nilore.asm.patch.impl.LocalPlayerPatch;
 import java.util.Iterator;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +24,8 @@ import net.minecraft.world.phys.HitResult.Type;
 
 public class RotationUtils {
    private static final Minecraft mc = Minecraft.getInstance();
+   public static final double ATTACK_REACH = 3.0;
+   public static final double REACH_MARGIN = 0.06;
 
    public static float getAngleDifference(float a, float b) {
       return Mth.wrapDegrees(a - b);
@@ -360,7 +363,7 @@ public class RotationUtils {
          return false;
       }
 
-      Vec3 eye = mc.player.getEyePosition();
+      Vec3 eye = serverEye();
       Vec3 look = getLook(yaw, pitch);
       if (look.lengthSqr() < 1.0E-12) {
          return false;
@@ -386,6 +389,36 @@ public class RotationUtils {
 
    public static boolean didHitEntity(float yaw, float pitch, double range, Entity entity) {
       return entity != null && rayHitsBox(yaw, pitch, range, entity.getBoundingBox().inflate(0.05));
+   }
+
+   public static Vec3 serverEye() {
+      if (mc.player == null) {
+         return Vec3.ZERO;
+      }
+
+      Vec3 eye = mc.player.getEyePosition();
+      if (LocalPlayerPatch.hasLastSent) {
+         double eyeOffset = mc.player.getEyeY() - mc.player.getY();
+         Vec3 sent = new Vec3(LocalPlayerPatch.lastSentX, LocalPlayerPatch.lastSentY + eyeOffset, LocalPlayerPatch.lastSentZ);
+         if (eye.distanceToSqr(sent) < 64.0) {
+            return sent;
+         }
+      }
+
+      return eye;
+   }
+
+   public static boolean canAttack(float yaw, float pitch, AABB box) {
+      return canAttack(yaw, pitch, box, ATTACK_REACH - REACH_MARGIN);
+   }
+
+   public static boolean canAttack(float yaw, float pitch, AABB box, double limit) {
+      if (mc.player == null || box == null || !isHovered(yaw, pitch, limit, box)) {
+         return false;
+      }
+
+      Vec3 eye = serverEye();
+      return getClosestPoint(eye, box).distanceTo(eye) <= limit;
    }
 
    public static Vector2f getRotations(Entity entity) {

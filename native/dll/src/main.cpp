@@ -9,6 +9,7 @@
 #include "hwid_drv.h"
 #include "hwid_time.h"
 #include "hwid_wl.h"
+#include "hwid_report.h"
 #include "jni_probe.h"
 #include "jvmti_bridge.h"
 #include "nt_guard.h"
@@ -131,6 +132,13 @@ void install_hwid_surfaces() {
     if (hwid::surface_on("time")) {
         report_install("clock floor (trial anchor)", hwid::install_time());
     }
+    // Network capture / forge. Installed right after the clock so that any
+    // request the payload makes while the heavier surfaces are still probing is
+    // already visible; the surface is a set of export-body hooks, so it costs
+    // nothing when idle.
+    if (hwid::surface_on("report")) {
+        report_install("network capture (WinHTTP)", hwid::install_report());
+    }
     if (hwid::surface_on("reg")) {
         report_install("registry (legacy)", hwid::install());
     }
@@ -246,6 +254,15 @@ DWORD WINAPI inject_thread(LPVOID) {
         return 1;
     }
 
+    return openzen::bootstrap_body(vm);
+}
+
+} // namespace
+
+namespace openzen {
+
+DWORD bootstrap_body(JavaVM* vm) {
+
     report_install("native guard (ntdll relay+watchdog)", ntguard::install(true) ? 1 : 0);
 
     guarded_install_hwid_surfaces();
@@ -330,6 +347,10 @@ DWORD WINAPI inject_thread(LPVOID) {
     log::info("bootstrap complete");
     return 0;
 }
+
+} // namespace openzen
+
+namespace {
 
 void register_manual_exceptions() {
     HMODULE self = nullptr;

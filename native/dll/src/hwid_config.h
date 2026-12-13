@@ -31,6 +31,32 @@ struct Config {
     bool force_get_hook = false;   // skip in-place Put, intercept Get directly
     bool verbose = false;          // log every hook decision
 
+    // ---- network capture / forge -------------------------------------
+    //
+    // MaxHook resolves every import by hashing export names, so an IAT patch
+    // never reaches it; hooking the export bodies does (see hwid_report.cpp).
+    //
+    // 0 = capture only. Every WinHTTP call is logged and nothing is altered.
+    //     This is the default because a payload that sees a refused connection
+    //     treats it as a protection failure and exits the host within ~50 ms.
+    // 1 = forge. Hosts matching report_hosts are answered locally with a
+    //     synthetic 200; no socket is opened and every other host still passes
+    //     through untouched.
+    //
+    // Only telemetry-class endpoints can be forged safely: a licence response
+    // that is signed cannot be forged, and faking it turns "no network" into
+    // "invalid licence" - a louder signal than no spoof at all.
+    int report_mode = 0;
+    std::wstring report_hosts;     // comma/semicolon separated substrings
+
+    // Drop licence values that disagree with the spoofed profile.
+    //
+    // Off by default. Deleting the stored WL* record makes a machine that was
+    // already activated read as "not licensed", so the default has to be
+    // "leave it alone": only a machine whose record was written under the real
+    // fingerprint needs the reset, and that is a decision the operator makes.
+    bool wl_reset_cache = false;
+
     // Extra seed mixed into the fake-identity derivation.
     //
     // Without it the fake set is a pure function of the real hardware: the same

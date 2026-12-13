@@ -155,4 +155,13 @@ QString payload_path() {
     return v.isValid() ? v.toString().trimmed() : QString();
 }
 
+int inject_mode() {
+    QVariant v = load_all().value(kKeyInjectMode());
+    if (!v.isValid()) return 0;
+    bool ok = false;
+    const int mode = v.toInt(&ok);
+    if (!ok || mode < 0 || mode > 2) return 0;
+    return mode;
+}
+
 } // namespace loader_settings

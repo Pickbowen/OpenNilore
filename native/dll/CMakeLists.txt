@@ -46,6 +46,8 @@ add_library(OpenNilore SHARED
     src/hwid_time.cpp
     src/hwid_drv.cpp
     src/hwid_wl.cpp
+    src/hwid_report.cpp
+    src/agent.cpp
     src/iat_patch.cpp
     src/inline_hook.cpp
     src/jni_probe.cpp

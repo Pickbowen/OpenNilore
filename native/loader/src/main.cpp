@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "SplashScreen.h"
 #include "UiTheme.h"
+#include "attach_inject.h"
 #include "autoquit.h"
 #include "diag_log.h"
 #include "inject_support.h"
@@ -16,6 +17,11 @@ int main(int argc, char** argv) {
     // fatal - the loader still runs, and the injection path explains what to fix.
     loader::enable_debug_privilege();
     loader::diag::start();
+
+    // The attach backend stages the payload to %TEMP%, and a staged copy cannot
+    // be deleted while the JVM has it loaded. Sweep the ones from previous runs
+    // here rather than leaving them to accumulate.
+    loader::clean_staged_payloads();
 
     // Debug-only: if the env var is set, auto-quit 1.2 s after the event loop
     // starts so the process can be launched non-interactively and observed

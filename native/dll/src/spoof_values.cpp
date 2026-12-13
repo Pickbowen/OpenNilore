@@ -617,8 +617,12 @@ SpoofValues build(const RealValues& r) {
     // The release date stays verbatim: it is a date, and a reseeded one is
     // either an invalid calendar value or contradicts the board's own
     // production window - both are contradictions, which is what we are here
-    // to avoid.
-    v.bios_release_date = r.bios_release_date;
+    // to avoid. A machine whose registry does not expose it still needs a
+    // non-empty value, because SMBIOS type 0 carries the same field and an
+    // empty string there disagrees with the version string beside it.
+    v.bios_release_date = r.bios_release_date.empty()
+                              ? L"07/15/2021"
+                              : r.bios_release_date;
     v.vbe_string = derive_vbe_string(r.vbe_string, rng);
 
     // WinLicense record. These name the product rather than the machine, so

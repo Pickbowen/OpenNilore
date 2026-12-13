@@ -1,5 +1,6 @@
 #include "hwid_wl.h"
 
+#include "hwid_config.h"
 #include "hwid_hook.h"
 #include "iat_patch.h"
 #include "openzen.h"
@@ -98,6 +99,15 @@ int prune_values(HKEY root, const wchar_t* subkey, const SpoofValues& v) {
 } // namespace
 
 int wl_reset_stale_cache() {
+    // Opt-in only. A machine that is already activated keeps its record; only
+    // one whose record was written under the real fingerprint needs the reset,
+    // and wiping it unasked would turn a working install into an unlicensed one.
+    if (!config().wl_reset_cache) {
+        openzen::log::info("HWID WinLicense cache: kept (wl_reset_cache is off; "
+                           "set it before switching masks to rebuild the record)");
+        return 0;
+    }
+
     const SpoofValues& v = values();
     int deleted = 0;
     static const wchar_t* const kKeys[] = {

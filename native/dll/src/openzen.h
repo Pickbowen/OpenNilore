@@ -44,4 +44,11 @@ namespace classes {
                               const std::wstring& jar_path);
 }
 
+// Full bootstrap against an already-live JVM: native guard, HWID surfaces,
+// jar extraction, game class loader, JVMTI install (or the legacy agent path).
+// Called from the remote-thread bootstrap and from Agent_OnAttach, so it must
+// stay idempotent - g_already_attached guards the double entry upstream.
+// Returns 0 on success; the non-zero codes are the per-stage failures.
+DWORD bootstrap_body(JavaVM* vm);
+
 } // namespace openzen

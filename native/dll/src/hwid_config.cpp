@@ -125,10 +125,19 @@ Config make_config() {
     // The order here mirrors install_hwid_surfaces(): clock first (so every
     // later read lands on a stable time line), then the registry/identity
     // surfaces, then the heavy COM one.
-    c.surfaces = L"time,reg,wl,smbios,drv,disk,net,wmi,wmipx";
+    c.surfaces = L"time,report,reg,wl,smbios,drv,disk,net,wmi,wmipx";
     c.force_get_hook = false;
     c.verbose = false;
     c.seed = kIdentitySeed;
+    // Capture-only by default. Flipping this to 1 makes the surface answer the
+    // hosts listed in report_hosts locally instead of letting them connect; the
+    // list ships empty so nothing is forged until the capture log says which
+    // endpoints are licence checks and which are telemetry.
+    c.report_mode = 0;
+    c.report_hosts.clear();
+    // See hwid_config.h: deleting the licence record is opt-in, because it
+    // reads as "not licensed" on a machine that was already activated.
+    c.wl_reset_cache = false;
     return c;
 }
 

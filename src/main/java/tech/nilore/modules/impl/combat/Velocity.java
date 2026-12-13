@@ -152,15 +152,13 @@ public class Velocity extends Module {
 
       // Reference KillAura.isValidTarget(): the aim ray has to actually hit the box inside the 3.0
       // reach. The local isValidTarget is a target *filter* with no distance term, so using it here
-      // let the bonus hit fire at 3.2 blocks and always reported Reach 3.1-3.2. isHovered drops the
-      // 0.05 contact tolerance that rayHitsBox keeps for the placement helpers, so a graze the block
-      // edge already stopped no longer counts as a hit.
+      // let the bonus hit fire at 3.2 blocks and always reported Reach 3.1-3.2.
       Rotation active = RotationManager.getActiveRotation();
-      boolean hovered = RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, box);
+      boolean hovered = RotationUtils.canAttack(active.getYaw(), active.getPitch(), box);
       if (!hovered) {
          Vec3 eye = mc.player.getEyePosition();
          Rotation rotation = RotationUtils.getRotations(eye, RotationUtils.getClosestPoint(eye, box));
-         if (!RotationUtils.isHovered(rotation.getYaw(), rotation.getPitch(), 3.0, box)) {
+         if (!RotationUtils.canAttack(rotation.getYaw(), rotation.getPitch(), box)) {
             return null;
          }
 
@@ -264,7 +262,7 @@ public class Velocity extends Module {
       if (this.reductionTarget != null) {
          if (mc.player.isSprinting()) {
             Rotation server = RotationManager.getServerRotation();
-            if (server == null || !serverHitsBox(server.getYaw(), server.getPitch(), 3.0, this.reductionTarget)) {
+            if (server == null || !RotationUtils.canAttack(server.getYaw(), server.getPitch(), this.reductionTarget.getBoundingBox())) {
                this.reductionTarget = null;
                return;
             }
@@ -282,31 +280,6 @@ public class Velocity extends Module {
       } else {
          this.performActionCustom();
       }
-   }
-
-   private static boolean serverHitsBox(float yaw, float pitch, double range, Entity entity) {
-      AABB box = entity.getBoundingBox();
-      AABB previous = box.move(entity.xo - entity.getX(), entity.yo - entity.getY(), entity.zo - entity.getZ());
-      return rayHits(yaw, pitch, range, box) || rayHits(yaw, pitch, range, previous);
-   }
-
-   private static boolean rayHits(float yaw, float pitch, double range, AABB box) {
-      Vec3 eye = tech.nilore.asm.patch.impl.LocalPlayerPatch.hasLastSent
-         ? new Vec3(tech.nilore.asm.patch.impl.LocalPlayerPatch.lastSentX,
-                    tech.nilore.asm.patch.impl.LocalPlayerPatch.lastSentY + (mc.player.getEyeY() - mc.player.getY()),
-                    tech.nilore.asm.patch.impl.LocalPlayerPatch.lastSentZ)
-         : mc.player.getEyePosition();
-      Vec3 look = RotationUtils.getLook(yaw, pitch);
-      if (look.lengthSqr() < 1.0E-12) {
-         return false;
-      }
-      Vec3 end = eye.add(look.x * range, look.y * range, look.z * range);
-      java.util.Optional<Vec3> clip = box.inflate(-0.05).clip(eye, end);
-      if (clip.isEmpty()) {
-         return false;
-      }
-      double distance = clip.get().distanceTo(eye);
-      return distance >= 0.0 && distance <= range;
    }
 
    private void performActionCustom() {
@@ -372,7 +345,7 @@ public class Velocity extends Module {
             Vec3 point = RotationUtils.getClosestPoint(eye, box);
             if (point.distanceTo(eye) <= (double)this.releaseDistance.getCurrentValue()) {
                Rotation rotationToPos = RotationUtils.getRotations(eye, point);
-               if (RotationUtils.rayHitsBox(rotationToPos.getYaw(), rotationToPos.getPitch(), 3.0, box)) {
+               if (RotationUtils.canAttack(rotationToPos.getYaw(), rotationToPos.getPitch(), box)) {
                   Aura.targets.add(entity);
                   Aura.target = entity;
                   RotationManager.requestRotation(rotationToPos.toVec2f(), 2);

@@ -138,6 +138,11 @@ void InjectionOverlay::start() {
         // fingerprint as soon as it runs, so the order is the whole point.
         const QString payload = loader_settings::payload_path();
         if (err.empty() && !payload.isEmpty()) {
+            // The spoofer's module must be resident before the payload runs, so
+            // the surfaces are armed when the payload reads its first
+            // fingerprint. Attach loads it through the JVM's own loader, which
+            // does register it in the module list; a short poll is enough and
+            // avoids a fixed sleep.
             if (!wait_for_module(static_cast<DWORD>(injected), L"OpenNilore.dll", 5000)) {
                 err = L"spoofer is not in the target's module list; external payload not injected";
             } else {

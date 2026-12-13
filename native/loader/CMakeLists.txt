@@ -54,6 +54,8 @@ qt_add_executable(OpenNiloreLoader WIN32
     src/hwid_spoof.h
     src/process_list.cpp
     src/injector.cpp
+    src/attach_inject.cpp
+    src/attach_inject.h
     src/inject_support.cpp
     src/inject_support.h
     src/early_inject.cpp

@@ -23,6 +23,7 @@ inline QString kKeyComputerName(){ return QStringLiteral("hwid.computerName"); }
 inline QString kKeyProductId()   { return QStringLiteral("hwid.productId"); }
 inline QString kKeyInjectDelay() { return QStringLiteral("injectDelayMs"); }
 inline QString kKeyPayloadPath() { return QStringLiteral("payload.path"); }
+inline QString kKeyInjectMode()  { return QStringLiteral("inject.mode"); }
 
 // Path of the settings file. Windows: %APPDATA%\OpenNilore\settings.json
 // (load_data_at_startup). Returns empty on failure.
@@ -57,6 +58,13 @@ int inject_delay_ms();
 // Absolute path of an external payload to inject after the spoofer
 // (settings.json `payload.path`). Empty when the user has not chosen one.
 QString payload_path();
+
+// Injection backend (settings.json `inject.mode`).
+//   0 = auto: JVMTI attach -> LoadLibrary -> manual map (default)
+//   1 = JVMTI attach only
+//   2 = LoadLibrary only (skips attach)
+// The attach backend needs the payload on disk; see attach_inject.h.
+int inject_mode();
 
 // For settings.json on disk, we store as a simple JSON object. On Windows we
 // keep it under %APPDATA% so it moves with the user profile (what a desktop
