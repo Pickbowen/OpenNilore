@@ -45,6 +45,7 @@ import net.minecraft.world.item.ProjectileWeaponItem;
 import net.minecraft.world.item.SnowballItem;
 import net.minecraft.world.item.SplashPotionItem;
 import net.minecraft.world.item.TridentItem;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.ClipContext.Block;
 import net.minecraft.world.level.ClipContext.Fluid;
@@ -71,6 +72,7 @@ public class Projectile extends Module {
    public BooleanValue showPotions = ValueBuilder.create(this, "Show Potions").setDefaultBooleanValue(false).build().getBooleanValue();
    public BooleanValue showEggs = ValueBuilder.create(this, "Show Eggs").setDefaultBooleanValue(false).build().getBooleanValue();
    public BooleanValue showSnowballs = ValueBuilder.create(this, "Show Snowballs").setDefaultBooleanValue(false).build().getBooleanValue();
+   public BooleanValue tntValue = ValueBuilder.create(this, "TNT").setDefaultBooleanValue(true).build().getBooleanValue();
 
    @EventTarget
    public void onRender3D(EventRender event) {
@@ -252,6 +254,8 @@ public class Projectile extends Module {
          return 0.4;
       } else if (item instanceof FishingRodItem) {
          return 0.15;
+      } else if (item == Items.TNT) {
+         return 0.05;
       } else {
          return item instanceof TridentItem ? 0.015 : 0.03;
       }
@@ -266,7 +270,8 @@ public class Projectile extends Module {
          || item instanceof SplashPotionItem
          || item instanceof LingeringPotionItem
          || item instanceof FishingRodItem
-         || item instanceof TridentItem;
+         || item instanceof TridentItem
+         || (item == Items.TNT && this.tntValue.getCurrentValue());
    }
 
    private void render(PoseStack matrix, Entity entity, ProjectileData projectileInfo, Color projectileColor) {

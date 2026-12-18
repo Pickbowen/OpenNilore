@@ -1,16 +1,20 @@
 package tech.nilore.modules.impl.move;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import tech.nilore.Nilore;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventMotion;
+import tech.nilore.events.impl.EventMoveInput;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.FloatValue;
+import tech.nilore.values.impl.ModeValue;
 
 @ModuleInfo(
    name = "SafeWalk",
@@ -25,9 +29,15 @@ public class SafeWalk extends Module {
       .setFloatStep(0.05F)
       .build()
       .getFloatValue();
+   public final ModeValue sneakMode = ValueBuilder.create(this, "Sneak Mode")
+      .setModes(new String[]{"Always", "Hold"})
+      .setDefaultModeIndex(0)
+      .build()
+      .getModeValue();
    private static final int RELEASE_DELAY = 2;
    private boolean sneaking;
    private int releaseTicks;
+   private boolean shouldSneak;
 
    public static boolean isOnBlockEdge(float inset) {
       return hasNoSupport(mc.player.getBoundingBox().move(0.0, -0.5, 0.0).inflate((double)(-inset), 0.0, (double)(-inset)));
@@ -55,7 +65,18 @@ public class SafeWalk extends Module {
 
    @EventTarget
    public void onMotion(EventMotion e) {
-      if (e.getType() != EventType.POST || mc.player == null || mc.level == null) {
+      if (mc.player == null || mc.level == null) {
+         return;
+      }
+
+      if (e.getType() == EventType.PRE) {
+         this.shouldSneak = mc.player.onGround()
+            && mc.player.getXRot() > 70.0F
+            && mc.level.getBlockState(mc.player.blockPosition().below()).getBlock() instanceof AirBlock;
+         if (this.sneakMode.isCurrentMode("Hold") && mc.options.keyShift.isDown()) {
+            this.shouldSneak = false;
+         }
+
          return;
       }
 
@@ -76,6 +97,18 @@ public class SafeWalk extends Module {
       mc.options.keyShift.setDown(this.sneaking);
    }
 
+   @EventTarget
+   public void onMoveInput(EventMoveInput e) {
+      if (!this.shouldSneak) {
+         return;
+      }
+
+      Scaffold scaffold = (Scaffold)Nilore.getInstance().getModuleManager().getModule(Scaffold.class);
+      if (!scaffold.isEnabled() || !scaffold.eagle.getCurrentValue()) {
+         e.setSneak(true);
+      }
+   }
+
    private static boolean isShiftPhysicallyDown() {
       return InputConstants.isKeyDown(mc.getWindow(), mc.options.keyShift.getKey().getValue());
    }
@@ -84,6 +117,7 @@ public class SafeWalk extends Module {
    public void onDisable() {
       this.sneaking = false;
       this.releaseTicks = 0;
+      this.shouldSneak = false;
       mc.options.keyShift.setDown(isShiftPhysicallyDown());
       super.onDisable();
    }

@@ -42,6 +42,17 @@ public class Teams extends Module {
       }
    }
 
+   public static boolean isValidTarget(Entity entity) {
+      if (mc.player == null) {
+         return false;
+      }
+      return isSameTeam(entity);
+   }
+
+   public static String formatText(Entity entity) {
+      return getTeam(entity);
+   }
+
    public static String getTeam(Entity entity) {
       PlayerInfo playerInfo = mc.getConnection().getPlayerInfo(entity.getUUID());
       if (playerInfo == null) {

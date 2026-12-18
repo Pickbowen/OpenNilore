@@ -61,7 +61,7 @@ public final class AimPointUtils {
 
       for (Vec3 candidate : candidates) {
          float[] rotation = getFloatList(vector, candidate);
-         boolean hovered = RotationUtils.rayHitsBox(rotation[0], rotation[1], 3.0, box);
+         boolean hovered = RotationUtils.isHovered(rotation[0], rotation[1], 3.0, box);
          float diff = computeFloat(yaw, rotation[0]) + Math.abs(pitch - rotation[1]);
          if (hovered) {
             if (!foundVisible || diff < bestDiff) {

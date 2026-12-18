@@ -67,6 +67,14 @@ public final class BlockLookUtils {
       }
    }
 
+   private static Vec3 rayOrigin() {
+      if (vector != null) {
+         return vector;
+      } else {
+         return mc.player != null ? mc.player.getEyePosition() : Vec3.ZERO;
+      }
+   }
+
    @Nullable
    private static Direction getDirection(Vec3 vec, AABB box) {
       if (Math.abs(vec.x - box.minX) < 1.0E-7) {
@@ -95,7 +103,7 @@ public final class BlockLookUtils {
          return null;
       }
 
-      Vec3 vec = vector;
+      Vec3 vec = rayOrigin();
       Vec3 vec2 = Vec3.directionFromRotation(f2, f);
       Vec3 vec3 = vec.add(vec2.scale(blockInteractionRange));
       if (vec2.x == 0.0) {
@@ -245,7 +253,7 @@ public final class BlockLookUtils {
    public static BlockHitResult raycast(float x, float y) {
       Minecraft instance = Minecraft.getInstance();
       double blockInteractionRange = instance.player.blockInteractionRange();
-      Vec3 vec = vector;
+      Vec3 vec = rayOrigin();
       Vec3 vec2 = Vec3.directionFromRotation(y, x);
       Vec3 vec3 = vec.add(vec2.scale(blockInteractionRange));
       if (vec2.x == 0.0) {
@@ -313,7 +321,7 @@ public final class BlockLookUtils {
    public static double computeDouble(float f, float f2, Entity entity) {
       Vec3 dir = Vec3.directionFromRotation(f2, f).normalize();
       AABB boundingBox = entity.getBoundingBox();
-      return computeDouble(vector, dir, boundingBox);
+      return computeDouble(rayOrigin(), dir, boundingBox);
    }
 
    public static boolean isHovered(float f, float f2, double d, Entity entity) {
@@ -325,7 +333,7 @@ public final class BlockLookUtils {
          return false;
       }
 
-      Vec3 vec = vector;
+      Vec3 vec = rayOrigin();
       ClientLevel world = Minecraft.getInstance().level;
       Vec3 dir = Vec3.directionFromRotation(f2, f).normalize();
       if (dir.lengthSqr() < 1.0E-12) {

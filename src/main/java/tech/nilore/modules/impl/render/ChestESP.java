@@ -14,6 +14,7 @@ import tech.nilore.utils.ChunkUtils;
 import tech.nilore.utils.RenderUtils;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.BooleanValue;
+import tech.nilore.values.impl.FloatValue;
 import tech.nilore.values.impl.ModeValue;
 import com.mojang.blaze3d.vertex.PoseStack;
 
@@ -63,6 +64,14 @@ public class ChestESP extends Module {
       .build()
       .getBooleanValue();
 
+   public final FloatValue range = ValueBuilder.create(this, "Range")
+      .setDefaultFloatValue(64.0F)
+      .setFloatStep(1.0F)
+      .setMinFloatValue(30.0F)
+      .setMaxFloatValue(256.0F)
+      .build()
+      .getFloatValue();
+
    @EventTarget
    public void onRespawn(EventRespawn e) {
       this.openedChests.clear();
@@ -83,9 +92,14 @@ public class ChestESP extends Module {
       if (e.getType() == EventType.PRE) {
          ArrayList<BlockEntity> blockEntities = ChunkUtils.getLoadedBlockEntities().collect(Collectors.toCollection(ArrayList::new));
          this.renderBoundingBoxes.clear();
+         double maxDistance = (double)this.range.getCurrentValue();
+         double maxDistanceSq = maxDistance * maxDistance;
          for (BlockEntity blockEntity : blockEntities) {
             if (blockEntity instanceof ChestBlockEntity) {
                ChestBlockEntity chestBE = (ChestBlockEntity)blockEntity;
+               if (mc.player != null && mc.player.position().distanceToSqr(Vec3.atCenterOf(chestBE.getBlockPos())) > maxDistanceSq) {
+                  continue;
+               }
                AABB box = this.getChestBox(chestBE);
                if (box != null) {
                   this.renderBoundingBoxes.add(box);

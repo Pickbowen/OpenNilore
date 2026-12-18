@@ -94,7 +94,7 @@ public final class MultiPlayerGameModePatch {
                 return;
             }
             packet = event.getPacket();
-            if (packet instanceof ServerboundUseItemPacket useItem && Disabler.isInteractWindowOpen()) {
+            if (packet instanceof ServerboundUseItemPacket useItem) {
                 packet = ItemUseDispatcher.forceInteractRotation(useItem);
             }
             invocation.args().set(0, packet);

@@ -25,7 +25,7 @@ import net.minecraft.world.phys.HitResult.Type;
 public class RotationUtils {
    private static final Minecraft mc = Minecraft.getInstance();
    public static final double ATTACK_REACH = 3.0;
-   public static final double REACH_MARGIN = 0.06;
+   public static final double REACH_MARGIN = 0.04;
 
    public static float getAngleDifference(float a, float b) {
       return Mth.wrapDegrees(a - b);

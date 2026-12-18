@@ -18,6 +18,7 @@ public class MovementFreezeManager {
    public static Vec3 vector;
    public static double factor;
    public static int countValue;
+   public static int count;
 
    public static boolean isValid() {
       return mc.player != null && mc.level != null && mc.player.getDeltaMovement() != null;
@@ -41,6 +42,7 @@ public class MovementFreezeManager {
    public static void performActionEx() {
       if (isValid() && vector != null) {
          active = false;
+         count = 0;
          mc.player.setDeltaMovement(vector);
          vector = null;
          mc.player.fallDistance = (float)factor;
@@ -96,7 +98,7 @@ public class MovementFreezeManager {
       }
 
       if (packet instanceof ClientboundExplodePacket explode && active) {
-         explode.playerKnockback().ifPresent(MovementFreezeManager::addMotion);
+         explode.playerKnockback().ifPresent(MovementFreezeManager::performAction);
       }
    }
 
@@ -115,7 +117,7 @@ public class MovementFreezeManager {
     * the freeze. Assigning the sum back is the intended behaviour; do not "align" this to the
     * reference.</p>
     */
-   private static void addMotion(Vec3 vec) {
+   public static void performAction(Vec3 vec) {
       if (vector != null) {
          vector = vector.add(vec.x, vec.y, vec.z);
       }

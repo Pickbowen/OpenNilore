@@ -21,6 +21,7 @@ import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -32,6 +33,8 @@ import net.minecraft.world.item.Items;
 )
 public class AutoHeal extends Module {
    private final TimeHelper timer = new TimeHelper();
+   private final TimeHelper refillTimer = new TimeHelper();
+   private final BooleanValue autoRefill = ValueBuilder.create(this, "Auto Refill").setDefaultBooleanValue(false).build().getBooleanValue();
    private final BooleanValue speedCheck = ValueBuilder.create(this, "Speed Check").setDefaultBooleanValue(true).build().getBooleanValue();
    private final BooleanValue regenCheck = ValueBuilder.create(this, "Regen Check").setDefaultBooleanValue(true).build().getBooleanValue();
    private final FloatValue delay = ValueBuilder.create(this, "Delay")
@@ -83,6 +86,11 @@ public class AutoHeal extends Module {
             return;
          }
 
+         if (this.autoRefill.getCurrentValue() && mc.player.tickCount > 10 && this.refillTimer.delay(50.0)) {
+            this.refillHotbar();
+            this.refillTimer.reset();
+         }
+
          if (mc.player.hasEffect(MobEffects.SPEED) && this.speedCheck.getCurrentValue()) {
             return;
          }
@@ -119,5 +127,35 @@ public class AutoHeal extends Module {
       mc.getConnection().send(new ServerboundSetCarriedItemPacket(slot));
       this.throwItem = throwItem;
       this.useItem = true;
+   }
+
+   private void refillHotbar() {
+      if (mc.player == null || mc.gameMode == null) {
+         return;
+      }
+      boolean soup = this.mode.isCurrentMode("Soup");
+      for (int i = 0; i < 9; i++) {
+         ItemStack stack = mc.player.getInventory().getItem(i);
+         if (soup ? stack.is(Items.MUSHROOM_STEW) : InventoryUtils.isGoldenHead(stack)) {
+            return;
+         }
+      }
+      int source = -1;
+      for (int i = 9; i < 36; i++) {
+         ItemStack stack = mc.player.getInventory().getItem(i);
+         if (soup ? stack.is(Items.MUSHROOM_STEW) : InventoryUtils.isGoldenHead(stack)) {
+            source = i;
+            break;
+         }
+      }
+      if (source == -1) {
+         return;
+      }
+      for (int i = 0; i < 9; i++) {
+         if (mc.player.getInventory().getItem(i).isEmpty()) {
+            mc.gameMode.handleInventoryMouseClick(0, source, i, ClickType.SWAP, mc.player);
+            return;
+         }
+      }
    }
 }

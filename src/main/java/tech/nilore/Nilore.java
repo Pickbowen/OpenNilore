@@ -11,6 +11,8 @@ import tech.nilore.files.FileManager;
 import tech.nilore.modules.ModuleManager;
 import tech.nilore.modules.impl.render.ClickGUIModule;
 import tech.nilore.ui.notification.NotificationManager;
+import tech.nilore.utils.BedTracker;
+import tech.nilore.utils.ChestTracker;
 import tech.nilore.utils.EntityWatcher;
 import tech.nilore.utils.EventWrapper;
 import tech.nilore.utils.LogUtils;
@@ -73,12 +75,15 @@ public class Nilore {
       this.moduleManager.getModule(ClickGUIModule.class).setEnabled(false);
       this.eventManager.register(getInstance());
       this.eventManager.register(this.eventWrapper);
-      this.eventManager.register(new RotationManager());
+      this.eventManager.register(this.rotationManager);
       this.eventManager.register(new MovementFreezeManager());
+      new tech.nilore.utils.MovementUtils().performActionEx();
       this.eventManager.register(new AttackTracker());
       this.eventManager.register(new NetworkUtils());
       this.eventManager.register(new ServerUtils());
       this.eventManager.register(new EntityWatcher());
+      this.eventManager.register(BedTracker.INSTANCE);
+      this.eventManager.register(ChestTracker.getInstance());
       NeoForge.EVENT_BUS.register(this.eventWrapper);
       tech.nilore.commands.ClientCommands.register();
       // Both startup routes construct this class and neither can rely on mod-loader events

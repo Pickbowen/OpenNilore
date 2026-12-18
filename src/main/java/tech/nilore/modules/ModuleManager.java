@@ -137,7 +137,6 @@ public class ModuleManager {
          new ItemTags(),
          new SafeWalk(),
          new MotionBlur(),
-         new Blink(),
          new Spammer(),
          new Helper(),
          new NoFall(),

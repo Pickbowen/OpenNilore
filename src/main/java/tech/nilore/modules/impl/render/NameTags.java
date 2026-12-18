@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -80,6 +81,10 @@ public class NameTags extends Module {
             .setMaxFloatValue(0.5F)
             .build()
             .getFloatValue();
+    public BooleanValue hideMe = ValueBuilder.create(this, "Hide Me").setDefaultBooleanValue(true).build().getBooleanValue();
+    public BooleanValue showGodItem = ValueBuilder.create(this, "Show GodItem").setDefaultBooleanValue(true).build().getBooleanValue();
+    public BooleanValue showMurder = ValueBuilder.create(this, "Show Murder").setDefaultBooleanValue(true).build().getBooleanValue();
+    public BooleanValue distanceScale = ValueBuilder.create(this, "Distance Scale").setDefaultBooleanValue(false).build().getBooleanValue();
     private static final int color1 = new Color(0, 0, 0, 25).getRGB();
     private static final int color2 = new Color(0, 0, 0, 55).getRGB();
     private static final int niloreColor1 = new Color(0, 0, 0, 40).getRGB();
@@ -367,11 +372,11 @@ public class NameTags extends Module {
         }
 
         for (Entry<Entity, Vector2f> entry : this.entityPositions.entrySet()) {
-            if (entry.getKey() != mc.player && entry.getKey() instanceof Player) {
+            if ((entry.getKey() != mc.player || this.shouldDrawSelf()) && entry.getKey() instanceof Player) {
                 Player living = (Player)entry.getKey();
                 guiGraphics.pose().pushMatrix();
                 float hp = living.getHealth();
-                if (hp > 20.0F) {
+                if (hp > 20.0F && living != mc.player) {
                     living.setHealth(20.0F);
                 }
 
@@ -381,11 +386,11 @@ public class NameTags extends Module {
                 ClientFriend clientFriend = (ClientFriend)Nilore.getInstance().getModuleManager().getModule(ClientFriend.class);
                 boolean clientFriendEnabled = clientFriend != null && clientFriend.isEnabled();
 
-                float scale = this.scale.getCurrentValue();
+                double distance = mc.player.distanceTo(living);
+                float scale = this.resolveScale(distance);
                 CustomTextRenderer font = Fonts.harmony;
                 double fontScale = (double) scale;
 
-                double distance = mc.player.distanceTo(living);
                 String distanceText = "[" + String.format(Locale.ROOT, "%.1f", distance) + "m] ";
                 Color distanceColor = new Color(160, 160, 160);
 
@@ -396,7 +401,7 @@ public class NameTags extends Module {
                 boolean showFriendLabel = isAiming && isFriend;
                 boolean showAimingLabel = isAiming && !isFriend;
 
-                String prefixText = (isTeam ? "§aTeam§f " : "") + displayName;
+                String prefixText = this.tagPrefix(living) + (isTeam ? "§aTeam§f " : "") + displayName;
                 String hpText = Math.round(hp) + (living.getAbsorptionAmount() > 0.0F ? "+" + Math.round(living.getAbsorptionAmount()) : "") + "HP";
                 String hpTextWithSpace = (prefixText.isEmpty() ? "" : " ") + hpText;
 
@@ -576,11 +581,11 @@ public class NameTags extends Module {
         }
 
         for (Entry<Entity, Vector2f> entry : this.entityPositions.entrySet()) {
-            if (entry.getKey() != mc.player && entry.getKey() instanceof Player) {
+            if ((entry.getKey() != mc.player || this.shouldDrawSelf()) && entry.getKey() instanceof Player) {
                 Player living = (Player)entry.getKey();
                 guiGraphics.pose().pushMatrix();
                 float hp = living.getHealth();
-                if (hp > 20.0F) {
+                if (hp > 20.0F && living != mc.player) {
                     living.setHealth(20.0F);
                 }
 
@@ -590,7 +595,7 @@ public class NameTags extends Module {
                 ClientFriend clientFriend = (ClientFriend)Nilore.getInstance().getModuleManager().getModule(ClientFriend.class);
                 boolean clientFriendEnabled = clientFriend != null && clientFriend.isEnabled();
 
-                String text = "";
+                String text = this.tagPrefix(living);
                 if (Teams.isSameTeam(living)) {
                     text = text + "§aTeam§f | ";
                 }
@@ -606,7 +611,7 @@ public class NameTags extends Module {
                 text = text + displayName;
                 text = text + "§f | §c" + Math.round(hp) + (living.getAbsorptionAmount() > 0.0F ? "+" + Math.round(living.getAbsorptionAmount()) : "") + "HP";
 
-                float scale = this.scale.getCurrentValue();
+                float scale = this.resolveScale(mc.player.distanceTo(living));
                 float width = Fonts.harmony.getWidth(text, (double)scale);
                 float delta = 1.0F - living.getHealth() / living.getMaxHealth();
                 double height = Fonts.harmony.getHeight(true, (double)scale);
@@ -679,6 +684,61 @@ public class NameTags extends Module {
                 guiGraphics.pose().popMatrix();
             }
         }
+    }
+
+    private static String godItemTag(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return "";
+        }
+
+        if (stack.is(Items.GOLDEN_AXE) && stack.getComponents().toString().contains("\u4e00\u5200999!")) {
+            return "§6[GodAxe]§r ";
+        }
+
+        if (stack.is(Items.MACE)) {
+            return "§e[Mace]§r ";
+        }
+
+        if (stack.is(Items.ENCHANTED_GOLDEN_APPLE)) {
+            return "§d[GApple]§r ";
+        }
+
+        if (stack.is(Items.END_CRYSTAL)) {
+            return "§5[Crystal]§r ";
+        }
+
+        return "";
+    }
+
+    private static String godItemTags(Player player) {
+        return godItemTag(player.getMainHandItem()) + godItemTag(player.getOffhandItem());
+    }
+
+    private static boolean holdsSword(Player player) {
+        return player.getMainHandItem().is(ItemTags.SWORDS) || player.getOffhandItem().is(ItemTags.SWORDS);
+    }
+
+    private String tagPrefix(Player player) {
+        String prefix = "";
+        if (this.showMurder.getCurrentValue() && holdsSword(player)) {
+            prefix = prefix + "§4[Murder]§r ";
+        }
+
+        if (this.showGodItem.getCurrentValue()) {
+            prefix = prefix + godItemTags(player);
+        }
+
+        return prefix;
+    }
+
+    private boolean shouldDrawSelf() {
+        return !this.hideMe.getCurrentValue() && !mc.options.getCameraType().isFirstPerson();
+    }
+
+    private float resolveScale(double distance) {
+        return this.distanceScale.getCurrentValue()
+                ? Mth.clamp(1.0F - (float)distance * 0.01F, 0.5F, 2.147483647E9F)
+                : this.scale.getCurrentValue();
     }
 
     private static Color getHpGradientColor(float health, float maxHealth) {

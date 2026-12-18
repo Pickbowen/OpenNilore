@@ -1,5 +1,6 @@
 package tech.nilore.utils;
 
+import tech.nilore.Nilore;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.events.api.types.EventType;
@@ -42,6 +43,7 @@ public class MovementUtils  {
    public static Vec3 vector = new Vec3(0.0, 0.0, 0.0);
    public static boolean activeValue = false;
    private static int[] values;
+   private static boolean registered;
 
    public static boolean isValid() {
       return IMinecraft.mc.player != null && (IMinecraft.mc.player.xxa != 0.0F || IMinecraft.mc.player.zza != 0.0F);
@@ -268,6 +270,10 @@ public class MovementUtils  {
    }
 
    public void performActionEx() {
+      if (!registered) {
+         registered = true;
+         Nilore.getInstance().getEventManager().register(this);
+      }
    }
 
    public static void performActionAlt() {
@@ -285,6 +291,13 @@ public class MovementUtils  {
    public static boolean isValidDirect() {
       BlockState blockState = IMinecraft.mc.level.getBlockState(IMinecraft.mc.player.blockPosition());
       return blockState.is(BlockTags.CLIMBABLE) || !IMinecraft.mc.player.onGround() && IMinecraft.mc.player.getDeltaMovement().y < 0.0 && blockState.getBlock() instanceof LadderBlock;
+   }
+
+   @EventTarget
+   public void onDirection(EventGlobalPacket directionEvent) {
+      if (directionEvent.getType() == EventType.RECEIVE && directionEvent.getPacket() instanceof ClientboundPlayerPositionPacket) {
+         countPrimary = 0;
+      }
    }
 
    @EventTarget

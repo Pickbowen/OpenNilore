@@ -64,9 +64,14 @@ public final class LocalPlayerPatch {
         if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
             return;
         }
+        MovementUtils.countPrimary++;
         Nilore.getInstance().getEventManager().call(new EventUpdate());
         Nilore.getInstance().getEventManager().call(new EventSprint());
         Access.call(Minecraft.getInstance(), "handleKeybinds");
+        if (MovementUtils.count > 0) {
+            MovementUtils.count--;
+            callbackInfo.cancel();
+        }
     }
 
     @WrapInvoke(

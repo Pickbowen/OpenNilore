@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.EnderChestBlock;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.SnowLayerBlock;
+import net.minecraft.world.level.block.TallGrassBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
@@ -284,6 +285,7 @@ public class RayTraceUtils {
       return state.getBlock() instanceof BushBlock
          || state.getBlock() instanceof SnowLayerBlock
          || state.getBlock() instanceof AirBlock
+         || state.getBlock() instanceof TallGrassBlock
          || state.getBlock() instanceof LiquidBlock;
    }
 

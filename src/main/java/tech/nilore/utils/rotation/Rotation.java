@@ -1,19 +1,19 @@
 package tech.nilore.utils.rotation;
 
 import tech.nilore.utils.Vector2f;
-import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
-import org.apache.commons.lang3.RandomUtils;
 
 public class Rotation {
-   float yaw;
-   float pitch;
+   public float yaw;
+   public float pitch;
    public double distanceSq;
    public Runnable task;
    public Runnable postTask;
+   public Vec3 targetPosition;
+   public Vec3 sourcePosition;
 
    public Rotation() {
       this.yaw = 0.0F;
@@ -25,6 +25,13 @@ public class Rotation {
       this.pitch = pitch;
    }
 
+   public Rotation(float yaw, float pitch, Vec3 targetPosition, Vec3 sourcePosition) {
+      this.yaw = yaw;
+      this.pitch = pitch;
+      this.targetPosition = targetPosition;
+      this.sourcePosition = sourcePosition;
+   }
+
    public Rotation(Vector2f vec) {
       this.yaw = vec.getX();
       this.pitch = vec.getY();
@@ -34,6 +41,13 @@ public class Rotation {
       Vec3 diff = to.subtract(from);
       this.yaw = Mth.wrapDegrees((float)Math.toDegrees(Math.atan2(diff.z, diff.x)) - 90.0F);
       this.pitch = Mth.wrapDegrees((float)(-Math.toDegrees(Math.atan2(diff.y, Math.sqrt(diff.x * diff.x + diff.z * diff.z)))));
+   }
+
+   public void setProgress(float sensitivity) {
+      float f = sensitivity * 0.6F + 0.2F;
+      float gcd = f * f * f * 1.2F;
+      this.yaw = this.yaw - this.yaw % gcd;
+      this.pitch = this.pitch - this.pitch % gcd;
    }
 
    public Vector2f toVec2f() {
@@ -53,8 +67,8 @@ public class Rotation {
       return this;
    }
 
-   public Rotation onPost(Runnable task) {
-      this.postTask = task;
+   public Rotation onPost(Runnable postTask) {
+      this.postTask = postTask;
       return this;
    }
 
@@ -65,17 +79,14 @@ public class Rotation {
 
    public void toPlayer(Player player) {
       if (!Float.isNaN(this.yaw) && !Float.isNaN(this.pitch)) {
-         this.fixedSensitivity(((Double)Minecraft.getInstance().options.sensitivity().get()).floatValue());
+         this.setProgress(sensitivity());
          player.setYRot(this.yaw);
          player.setXRot(this.pitch);
       }
    }
 
    public void fixedSensitivity(Float sensitivity) {
-      float f = sensitivity * 0.6F + 0.2F;
-      float gcd = f * f * f * 1.2F;
-      this.yaw = this.yaw - this.yaw % gcd;
-      this.pitch = this.pitch - this.pitch % gcd;
+      this.setProgress(sensitivity);
    }
 
    public static float updateRotation(float current, float calc, float maxDelta) {
@@ -98,93 +109,52 @@ public class Rotation {
       float pitch1 = Mth.wrapDegrees(this.pitch);
       float pitch2 = Mth.wrapDegrees(other.pitch);
       float diffPitch = Mth.wrapDegrees(pitch1 - pitch2);
-      return Math.sqrt((double)(diffYaw * diffYaw + diffPitch * diffPitch));
+      return Math.sqrt(diffYaw * diffYaw + diffPitch * diffPitch);
    }
 
    public float rotateToYaw(float yawSpeed, float currentYaw, float calcYaw) {
-      float yaw = updateRotation(currentYaw, calcYaw, yawSpeed + RandomUtils.nextFloat(0.0F, 15.0F));
-      double diffYaw = (double)Mth.wrapDegrees(calcYaw - currentYaw);
-      if ((double)(-yawSpeed) > diffYaw || diffYaw > (double)yawSpeed) {
-         assert Minecraft.getInstance().player != null;
-
-         yaw += (float)((double)RandomUtils.nextFloat(1.0F, 2.0F) * Math.sin((double)Minecraft.getInstance().player.getXRot() * Math.PI));
-      }
-
-      if (yaw == currentYaw) {
+      float target = updateRotation(currentYaw, calcYaw, yawSpeed);
+      float delta = target - currentYaw;
+      if (delta == 0.0F) {
          return currentYaw;
-      } else {
-         float mouseSensitivity = ((Double)Minecraft.getInstance().options.sensitivity().get()).floatValue();
-         if ((double)mouseSensitivity == 0.5) {
-            mouseSensitivity = 0.47887325F;
-         }
-
-         float f1 = mouseSensitivity * 0.6F + 0.2F;
-         float f2 = f1 * f1 * f1 * 8.0F;
-         int deltaX = (int)((6.667 * (double)yaw - 6.666666666666667 * (double)currentYaw) / (double)f2);
-         float f3 = (float)deltaX * f2;
-         return (float)((double)currentYaw + (double)f3 * 0.15);
       }
+
+      float grid = sensitivityGrid();
+      delta -= delta % grid;
+      return currentYaw + delta;
    }
 
    public float rotateToYaw(float yawSpeed, float[] currentRots, float calcYaw) {
-      float yaw = updateRotation(currentRots[0], calcYaw, yawSpeed + RandomUtils.nextFloat(0.0F, 15.0F));
-      if (yaw != calcYaw) {
-         yaw += (float)((double)RandomUtils.nextFloat(1.0F, 2.0F) * Math.sin((double)currentRots[1] * Math.PI));
-      }
-
-      if (yaw == currentRots[0]) {
-         return currentRots[0];
-      } else {
-         float mouseSensitivity = ((Double)Minecraft.getInstance().options.sensitivity().get()).floatValue();
-         yaw += (float)(ThreadLocalRandom.current().nextGaussian() * 0.2);
-         if ((double)mouseSensitivity == 0.5) {
-            mouseSensitivity = 0.47887325F;
-         }
-
-         float f1 = mouseSensitivity * 0.6F + 0.2F;
-         float f2 = f1 * f1 * f1 * 8.0F;
-         int deltaX = (int)((6.667 * (double)yaw - 6.6666667 * (double)currentRots[0]) / (double)f2);
-         float f3 = (float)deltaX * f2;
-         return (float)((double)currentRots[0] + (double)f3 * 0.15);
-      }
+      return this.rotateToYaw(yawSpeed, currentRots[0], calcYaw);
    }
 
    public float rotateToPitch(float pitchSpeed, float currentPitch, float calcPitch) {
-      float pitch = updateRotation(currentPitch, calcPitch, pitchSpeed + RandomUtils.nextFloat(0.0F, 15.0F));
-      if (pitch != calcPitch) {
-         pitch += (float)((double)RandomUtils.nextFloat(1.0F, 2.0F) * Math.sin((double)Minecraft.getInstance().player.getYRot() * Math.PI));
+      float target = updateRotation(currentPitch, calcPitch, pitchSpeed);
+      float delta = target - currentPitch;
+      if (delta != 0.0F) {
+         float grid = sensitivityGrid();
+         delta -= delta % grid;
       }
 
-      float mouseSensitivity = ((Double)Minecraft.getInstance().options.sensitivity().get()).floatValue();
-      if ((double)mouseSensitivity == 0.5) {
-         mouseSensitivity = 0.47887325F;
-      }
-
-      float f1 = mouseSensitivity * 0.6F + 0.2F;
-      float f2 = f1 * f1 * f1 * 8.0F;
-      int deltaY = (int)((6.667 * (double)pitch - 6.666667 * (double)currentPitch) / (double)f2) * -1;
-      float f3 = (float)deltaY * f2;
-      float f4 = (float)((double)currentPitch - (double)f3 * 0.15);
-      return Mth.clamp(f4, -90.0F, 90.0F);
+      return Mth.clamp(currentPitch + delta, -90.0F, 90.0F);
    }
 
    public float rotateToPitch(float pitchSpeed, float[] currentRots, float calcPitch) {
-      float pitch = updateRotation(currentRots[1], calcPitch, pitchSpeed + RandomUtils.nextFloat(0.0F, 15.0F));
-      if (pitch != calcPitch) {
-         pitch += (float)((double)RandomUtils.nextFloat(1.0F, 2.0F) * Math.sin((double)currentRots[0] * Math.PI));
+      return this.rotateToPitch(pitchSpeed, currentRots[1], calcPitch);
+   }
+
+   private static float sensitivity() {
+      Minecraft mc = Minecraft.getInstance();
+      if (mc.options == null) {
+         return 0.5F;
       }
 
-      float mouseSensitivity = ((Double)Minecraft.getInstance().options.sensitivity().get()).floatValue();
-      if ((double)mouseSensitivity == 0.5) {
-         mouseSensitivity = 0.47887325F;
-      }
+      return mc.options.sensitivity().get().floatValue();
+   }
 
-      float f1 = mouseSensitivity * 0.6F + 0.2F;
-      float f2 = f1 * f1 * f1 * 8.0F;
-      int deltaY = (int)((6.667 * (double)pitch - 6.666667 * (double)currentRots[1]) / (double)f2) * -1;
-      float f3 = (float)deltaY * f2;
-      float f4 = (float)((double)currentRots[1] - (double)f3 * 0.15);
-      return Mth.clamp(f4, -90.0F, 90.0F);
+   private static float sensitivityGrid() {
+      float f = sensitivity() * 0.6F + 0.2F;
+      return f * f * f * 1.2F;
    }
 
    public void set(float yaw, float pitch) {
@@ -212,6 +182,14 @@ public class Rotation {
       return this.postTask;
    }
 
+   public Vec3 getTargetPosition() {
+      return this.targetPosition;
+   }
+
+   public Vec3 getSourcePosition() {
+      return this.sourcePosition;
+   }
+
    public void setYaw(float yaw) {
       this.yaw = yaw;
    }
@@ -230,6 +208,14 @@ public class Rotation {
 
    public void setPostTask(Runnable postTask) {
       this.postTask = postTask;
+   }
+
+   public void setTargetPosition(Vec3 targetPosition) {
+      this.targetPosition = targetPosition;
+   }
+
+   public void setSourcePosition(Vec3 sourcePosition) {
+      this.sourcePosition = sourcePosition;
    }
 
    @Override
@@ -265,16 +251,15 @@ public class Rotation {
 
    @Override
    public int hashCode() {
-      int PRIME = 59;
       int result = 1;
       result = result * 59 + Float.floatToIntBits(this.getYaw());
       result = result * 59 + Float.floatToIntBits(this.getPitch());
-      long $distanceSq = Double.doubleToLongBits(this.getDistanceSq());
-      result = result * 59 + (int)($distanceSq >>> 32 ^ $distanceSq);
-      Object $task = this.getTask();
-      result = result * 59 + ($task == null ? 43 : $task.hashCode());
-      Object $postTask = this.getPostTask();
-      return result * 59 + ($postTask == null ? 43 : $postTask.hashCode());
+      long distance = Double.doubleToLongBits(this.getDistanceSq());
+      result = result * 59 + (int)(distance >>> 32 ^ distance);
+      Object this$task = this.getTask();
+      result = result * 59 + (this$task == null ? 43 : this$task.hashCode());
+      Object this$postTask = this.getPostTask();
+      return result * 59 + (this$postTask == null ? 43 : this$postTask.hashCode());
    }
 
    @Override

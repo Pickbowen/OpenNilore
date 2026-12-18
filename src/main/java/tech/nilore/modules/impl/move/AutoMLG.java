@@ -37,6 +37,7 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
@@ -70,34 +71,18 @@ public class AutoMLG extends Module {
    private final BooleanValue macePriority = ValueBuilder.create(this, "Mace Priority").setDefaultBooleanValue(true).build().getBooleanValue();
    public final BooleanValue fireballCooldown = ValueBuilder.create(this, "Fireball Cooldown").setDefaultBooleanValue(true).build().getBooleanValue();
    private int coolDownTicks = 0;
-   /**
-    * Reference {@code AutoBucket} state machine.
-    *
-    * <p>{@code rotationPending} means an angle was submitted this tick and is waiting for the client
-    * tick hook to consume it. {@code collectWaterPending} means a water source has to be picked back
-    * up after the landing. {@code pendingActionTicks} bounds both, so a failed attempt can never
-    * leave the module stuck holding the bucket.</p>
-    */
    private boolean rotationPending;
    private boolean collectWaterPending;
    private int pendingActionTicks;
    private int previousSlot = -1;
    private int ticksSinceTeleport = 100;
    private BlockPos placedWaterPos;
-   /** True while this module owns the tick's rotation; read by AutoThrow and Helper to yield. */
    public boolean rotation = false;
 
-   /** Reference {@code isValidEx}: a pass is in flight. */
    public boolean isValidEx() {
       return this.rotationPending || this.collectWaterPending;
    }
 
-   /**
-    * Reference {@code isValidAlt}: bounded lifetime for the pass.
-    *
-    * <p>Returns {@code false} once the pass is older than 20 ticks, dropping it and giving the slot
-    * back instead of leaving the bucket in hand for the rest of the session.</p>
-    */
    public boolean isValidAlt() {
       if (!this.isValidEx()) {
          this.pendingActionTicks = 0;
@@ -115,7 +100,6 @@ public class AutoMLG extends Module {
       return false;
    }
 
-   /** Reference {@code performActionImpl}: gives the held slot back. */
    private void performActionImpl() {
       if (this.previousSlot != -1 && mc.player != null) {
          this.selectSlot(this.previousSlot);
@@ -173,20 +157,11 @@ public class AutoMLG extends Module {
          --this.coolDownTicks;
       }
 
-      // Pick the placed water back up once the player is standing again.
       if (this.placedWaterPos != null && mc.player.onGround()) {
          this.retrievePlacedWater();
       }
    }
 
-   /**
-    * Reference {@code AutoBucket#onDisableRotation}: decides and submits the MLG angle from inside
-    * the rotation veto event.
-    *
-    * <p>{@code RotationManager.updateRotations} dispatches that event before it collects requests,
-    * so an angle submitted here is arbitrated and settled in this very tick — that is what lets the
-    * whole pass run without ever writing the player's view.</p>
-    */
    @EventTarget
    public void onDisableRotation(EventDisableRotation event) {
       if (mc.player == null || mc.level == null) {
@@ -196,8 +171,6 @@ public class AutoMLG extends Module {
          return;
       }
 
-      // Bounded lifetime for a pass that never gets consumed. This must not gate the start of a pass:
-      // isValidAlt() reports "a pass is in flight", so using it here rejected every first attempt.
       if (this.isValidEx()) {
          if (++this.pendingActionTicks > 20) {
             this.rotationPending = false;
@@ -208,8 +181,6 @@ public class AutoMLG extends Module {
             return;
          }
 
-         // Already submitted and waiting for the client tick hook. Re-running the decision would
-         // re-select the bucket slot every tick and overwrite previousSlot with the bucket itself.
          if (this.rotationPending) {
             return;
          }
@@ -243,8 +214,6 @@ public class AutoMLG extends Module {
          return;
       }
 
-      // Snapping happens here, once, on the submitted angle. Everything downstream (the move packet
-      // and the use packet) then carries the same grid-aligned value.
       this.previousSlot = mc.player.getInventory().getSelectedSlot();
       this.selectSlot(waterBucketSlot);
       RotationManager.requestRotation(gcdQuantize(requested), RotationManager.PRIORITY_MLG);
@@ -253,22 +222,11 @@ public class AutoMLG extends Module {
       this.rotation = true;
    }
 
-   /**
-    * Reference {@code AutoBucket#isValidImpl}: the fall is long enough to be worth catching.
-    *
-    * <p>Deliberately does not look at the ground. The scan lives in {@link #pickTarget()} and is a
-    * separate step: while the player is still high up it returns nothing and this method keeps
-    * returning true every tick, so the pass simply waits until the blocks under the player enter the
-    * box. Folding the scan into this test (as an earlier version did) made the condition impossible
-    * to satisfy — the scan only finds blocks once the player is already close, but the distance term
-    * needed them to be found far earlier.</p>
-    */
    private boolean shouldMLG() {
       if (!this.mlg.getCurrentValue() || mc.player.isInWater()) {
          return false;
       }
 
-      // Jump boost stretches the fall, so the reference raises the bar by the amplifier.
       float threshold = this.minDistance.getCurrentValue();
       MobEffectInstance jumpBoost = mc.player.getEffect(MobEffects.JUMP_BOOST);
       if (jumpBoost != null) {
@@ -278,14 +236,6 @@ public class AutoMLG extends Module {
       return mc.player.fallDistance > threshold;
    }
 
-   /**
-    * Reference {@code AutoBucket#onMinecraftClient}: consumes the settled angle.
-    *
-    * <p>Runs on the client tick hook, after {@code updateRotations} has settled the angle and before
-    * {@code handleKeybinds}, which is the same slot the reference uses. The use call gets its angle
-    * from {@code ItemUseDispatcher}'s cut-in window (installed on {@code MultiPlayerGameMode.useItem}),
-    * so nothing here touches {@code setYRot}/{@code setXRot}.</p>
-    */
    @EventTarget
    public void onClientTick(EventClientTick event) {
       if (!this.rotationPending || mc.player == null || mc.gameMode == null) {
@@ -294,7 +244,6 @@ public class AutoMLG extends Module {
 
       Rotation current = RotationManager.getCurrentRotation();
       if (current == null) {
-         // The pass was vetoed this tick; stay pending until pendingActionTicks expires.
          return;
       }
 
@@ -315,7 +264,6 @@ public class AutoMLG extends Module {
       this.performActionImpl();
    }
 
-   /** Reference {@code collectItems} + {@code getEntry}: highest reachable layer, nearest first. */
    private BlockPos pickTarget() {
       if (mc.level == null || mc.player == null) {
          return null;
@@ -361,14 +309,6 @@ public class AutoMLG extends Module {
    private record Entry(BlockPos position, AABB bounds) {
    }
 
-   /**
-    * Reference {@code AutoBucket#isValidBlock(BlockState)}: the "soft" blocks a ray passes through.
-    *
-    * <p>Used as the skip predicate of {@code RayTraceUtils.getFacedBlock}, which accepts a block only
-    * when the predicate returns {@code false}. Air, plants and snow layers therefore do not stop the
-    * ray — it keeps going until it reaches the solid face the water will actually land on. Liquids
-    * return {@code false} so the pass never treats open water as the placement face.</p>
-    */
    private static boolean isValidBlock(BlockState state) {
       Block block = state.getBlock();
       return block instanceof LiquidBlock
@@ -376,11 +316,9 @@ public class AutoMLG extends Module {
          : block instanceof BushBlock || block instanceof SnowLayerBlock || block instanceof AirBlock || block instanceof TallGrassBlock;
    }
 
-   /** Sensitivity grid the client can actually produce; angles off this grid read as synthetic. */
    private static float gcdStep() {
       float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
       if (sensitivity == 0.5F) {
-         // 1.20.5+ remaps the default sensitivity slightly below 0.5.
          sensitivity = 0.47887325F;
       }
 
@@ -388,7 +326,6 @@ public class AutoMLG extends Module {
       return f * f * f * 1.2F;
    }
 
-   /** Snaps an angle pair onto the sensitivity grid the mouse itself would produce. */
    private static float[] gcdQuantize(float yaw, float pitch) {
       float step = gcdStep();
       return new float[]{yaw - yaw % step, pitch - pitch % step};
@@ -549,6 +486,25 @@ public class AutoMLG extends Module {
       return -1;
    }
 
+   public int getMacePriority() {
+      return this.macePriority.getCurrentValue()
+            && mc.player != null
+            && mc.player.getMainHandItem().getItem() instanceof MaceItem
+            && MaceItem.canSmashAttack(mc.player)
+         ? 1
+         : 0;
+   }
+
+   private static int findHotbarItem(Item item) {
+      for (int i = 0; i < 9; i++) {
+         if (mc.player.getInventory().getItem(i).getItem() == item) {
+            return i;
+         }
+      }
+
+      return -1;
+   }
+
    private static Rotation getLookAtWaterBlock(BlockPos targetPos) {
       if (mc.player == null || targetPos == null) {
          return new Rotation(0.0F, 0.0F);
@@ -558,13 +514,6 @@ public class AutoMLG extends Module {
       return rotation == null ? new Rotation(mc.player.getYRot(), mc.player.getXRot()) : rotation;
    }
 
-   /**
-    * Submits a silent interaction angle for the slot that is already selected.
-    *
-    * <p>Used by the water pickup path, which picks its own target instead of going through the
-    * falling-player scan. The angle still travels the same route as the MLG pass: snapped to the
-    * sensitivity grid, queued with the module's priority, consumed by {@link #onClientTick}.</p>
-    */
    public void interactItem(Rotation rotation) {
       RotationManager.requestRotation(gcdQuantize(rotation), RotationManager.PRIORITY_MLG);
       this.rotationPending = true;

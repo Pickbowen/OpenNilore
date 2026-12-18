@@ -360,7 +360,7 @@ public class Velocity extends Module {
 
    private static float aimRange() {
       Module aura = Nilore.getInstance().getModuleManager().getModule(Aura.class);
-      return aura instanceof Aura module ? module.aimRange.getCurrentValue() : 3.0F;
+      return aura instanceof Aura module ? module.getAimRange() : 3.0F;
    }
 
    @EventTarget

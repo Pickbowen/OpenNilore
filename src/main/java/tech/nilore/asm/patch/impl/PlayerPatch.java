@@ -9,12 +9,14 @@ import tech.nilore.asm.patch.annotation.At;
 import tech.nilore.asm.patch.annotation.Inject;
 import tech.nilore.asm.patch.annotation.Patch;
 import tech.nilore.asm.patch.annotation.WrapInvoke;
+import tech.nilore.asm.patch.access.Access;
 import tech.nilore.asm.patch.runtime.CallbackInfo;
 import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.impl.EventAttackSlowdown;
 import tech.nilore.events.impl.EventAttackYaw;
 import tech.nilore.events.impl.EventStayingOnGroundSurface;
 import tech.nilore.modules.impl.combat.Aura;
+import tech.nilore.modules.impl.misc.Disabler;
 
 /**
  * Player attack hooks, formerly {@code tech.mixin.MixinPlayer}.
@@ -49,21 +51,6 @@ public final class PlayerPatch {
     )
     public static void onSetDeltaMovement(Player player, Entity target, float strength, Vec3 motion,
                                           Invocation<Player, Void> invocation) throws Exception {
-        // Reference wraps only the local player (EntityHooks checks `self == Minecraft.player`). The
-        // hook lives on Player itself, so an integrated server's ServerPlayer runs through it too;
-        // Aura.canKeepSprint reads the local player's enchantments, so without this guard another
-        // player's attack would be rewritten based on the wrong entity's state.
-        if (player != Minecraft.getInstance().player) {
-            invocation.call();
-            return;
-        }
-        if (Nilore.getInstance() != null) {
-            EventAttackSlowdown event = new EventAttackSlowdown();
-            Nilore.getInstance().getEventManager().call(event);
-            if (event.isCancelled()) {
-                return;
-            }
-        }
         invocation.call();
     }
 
@@ -75,7 +62,6 @@ public final class PlayerPatch {
     )
     public static void onSetSprinting(Player player, Entity target, float strength, Vec3 motion,
                                       Invocation<Player, Void> invocation) throws Exception {
-        // Local player only, same reasoning as onSetDeltaMovement above.
         if (player != Minecraft.getInstance().player) {
             invocation.call();
             return;
@@ -85,18 +71,8 @@ public final class PlayerPatch {
             invocation.call();
             return;
         }
-        if (Boolean.FALSE.equals(invocation.args().isEmpty() ? null : invocation.args().get(0))
-                && (Aura.canKeepSprint() || Aura.keepSprintEnabled())) {
-            invocation.call();
-            Minecraft.getInstance().options.keySprint.setDown(true);
-            return;
-        }
-        if (Nilore.getInstance() != null) {
-            EventAttackSlowdown event = new EventAttackSlowdown();
-            Nilore.getInstance().getEventManager().call(event);
-            if (event.isCancelled()) {
-                return;
-            }
+        if (Aura.keepSprintEnabled()) {
+            invocation.args().set(0, true);
         }
         invocation.call();
     }

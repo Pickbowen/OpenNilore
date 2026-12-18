@@ -132,7 +132,6 @@ public class Scaffold extends Module {
       .getBooleanValue();
    public final BooleanValue safeMode = ValueBuilder.create(this, "Safe Mode").setDefaultBooleanValue(false).setVisibility(this.smoothed::getCurrentValue).build().getBooleanValue();
    public final BooleanValue testOnGround = ValueBuilder.create(this, "Test OnGround").setDefaultBooleanValue(false).build().getBooleanValue();
-   public final BooleanValue fixRotation = ValueBuilder.create(this, "Fix Rotation").setDefaultBooleanValue(true).build().getBooleanValue();
    public final BooleanValue randomSlow = ValueBuilder.create(this, "SlowUpTelly")
       .setDefaultBooleanValue(false)
       .setVisibility(() -> this.mode.isCurrentMode("Telly"))
@@ -558,8 +557,7 @@ public class Scaffold extends Module {
    }
 
    private void place() {
-      Blink blink = (Blink)Nilore.getInstance().getModuleManager().getModule(Blink.class);
-      if (this.blockData == null || blink != null && blink.isEnabled()) {
+      if (this.blockData == null) {
          return;
       }
 
@@ -568,9 +566,6 @@ public class Scaffold extends Module {
       // Reference keeps the angle this module asked for; the arbitration pass normally hands it back
       // unchanged, and only another module winning the pass can replace it.
       Rotation active = RotationManager.getCurrentRotation();
-      if (active == null) {
-         active = this.rots == null ? null : new Rotation(this.rots.x, this.rots.y);
-      }
       if (active == null) {
          return;
       }
@@ -675,14 +670,12 @@ public class Scaffold extends Module {
          return;
       }
 
-      this.lastPitchDiff = Math.abs(this.rots.getY() - this.serverPitch);
       if (this.abuseRotation.getCurrentValue() && RotationManager.getCurrentRotation() != null) {
          this.rotationAbuse(30.0F, RotationManager.getCurrentRotation().getYaw());
       }
 
+      this.lastPitchDiff = Math.abs(this.rots.getY() - this.getServerRotation().getPitch());
       this.place();
-      this.serverYaw = this.cleanYaw;
-      this.serverPitch = this.cleanPitch;
    }
 
    @EventTarget(0)
@@ -713,7 +706,7 @@ public class Scaffold extends Module {
       // The angle the server actually holds, not this module's own last target: self-anchoring here
       // made the baseline drift away from the player's view and every placement chased it.
       Rotation sent = RotationManager.getServerRotation();
-      return sent == null ? new Rotation(this.serverYaw, this.serverPitch) : sent;
+      return sent == null ? new Rotation(mc.player.getYRot(), mc.player.getXRot()) : sent;
    }
 
    /**
@@ -843,12 +836,6 @@ public class Scaffold extends Module {
          this.rotateCount = 0;
       }
 
-      if (this.blockData == null) {
-         this.rotateCount = 0;
-         MovementFreezeManager.performActionEx();
-         return;
-      }
-
       Rotation targetRotation = this.getBRot(forceRotation);
       if (targetRotation == null) {
          this.rotateCount = 0;
@@ -873,21 +860,19 @@ public class Scaffold extends Module {
       }
 
       this.rot = committed;
-      if (!RayTraceUtils.didHitBlockFace(this.rot, this.blockData.pos(), this.blockData.facing(), true)) {
+      if (this.blockData != null && !RayTraceUtils.didHitBlockFace(this.rot, this.blockData.pos(), this.blockData.facing(), true)) {
          this.rotateCount = 0;
          MovementFreezeManager.performActionEx();
       }
 
-      if (this.fixRotation.getCurrentValue()) {
-         float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
-         this.rot.fixedSensitivity(sensitivity);
-         if (!RayTraceUtils.didHitBlockFace(this.rot, this.blockData.pos(), this.blockData.facing(), true)) {
-            this.rot = committed;
-         }
-      }
+      float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
+      this.rot.fixedSensitivity(sensitivity);
 
       this.rots = new Vector2f(this.rot.getYaw(), this.rot.getPitch());
       RotationManager.requestRotationWithMoveFix(this.rot, PRIORITY_SCAFFOLD, tech.nilore.utils.rotation.MoveFixMode.Silent);
+      if (this.blockData == null) {
+         return;
+      }
       if (mc.player.isSpectator()) {
          this.setEnabled(false);
       }

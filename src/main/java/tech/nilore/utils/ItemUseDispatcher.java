@@ -202,6 +202,10 @@ public final class ItemUseDispatcher {
       return interactRotation;
    }
 
+   public static void clearInteractRotation() {
+      interactRotation = null;
+   }
+
    public static ServerboundUseItemPacket forceInteractRotation(ServerboundUseItemPacket packet) {
       if (interactRotation == null) {
          return packet;

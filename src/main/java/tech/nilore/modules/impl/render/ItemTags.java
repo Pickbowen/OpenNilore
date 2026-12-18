@@ -100,6 +100,22 @@ public class ItemTags extends Module {
       .build()
       .getBooleanValue();
 
+   public FloatValue mergeRadius = ValueBuilder.create(this, "Merge Radius")
+      .setDefaultFloatValue(1.0F)
+      .setFloatStep(0.5F)
+      .setMinFloatValue(0.0F)
+      .setMaxFloatValue(5.0F)
+      .build()
+      .getFloatValue();
+
+   public FloatValue backgroundAlpha = ValueBuilder.create(this, "Background Alpha")
+      .setDefaultFloatValue(0.15F)
+      .setFloatStep(0.05F)
+      .setMinFloatValue(0.05F)
+      .setMaxFloatValue(1.0F)
+      .build()
+      .getFloatValue();
+
    private static String stripBrackets(String text) {
       if (text == null) return "";
       String s = text.trim();
@@ -202,8 +218,10 @@ public class ItemTags extends Module {
                double z = MathUtils.interpolate(renderPartialTicks, entity.zo, entity.getZ());
                Vec3 worldPos = new Vec3(x, y, z);
                TagGroup group = null;
+               double mergeDistance = (double)this.mergeRadius.getCurrentValue();
+               double mergeDistanceSq = mergeDistance * mergeDistance;
                for (TagGroup g : this.tagGroups) {
-                  if (g.center.distanceToSqr(worldPos) <= 1.0) {
+                  if (mergeDistance > 0.0 && g.center.distanceToSqr(worldPos) <= mergeDistanceSq) {
                      group = g;
                      break;
                   }
@@ -326,8 +344,9 @@ public class ItemTags extends Module {
             this.blurMatrices.add(new Vector4f(renderPositions.x - allWidth / 2.0F, boxTop, renderPositions.x + allWidth / 2.0F, renderPositions.y));
 
             guiGraphics.pose().pushMatrix();
+            int backgroundColor = (int)(Mth.clamp(this.backgroundAlpha.getCurrentValue(), 0.0F, 1.0F) * 255.0F) << 24;
             RenderUtils.drawRoundedRect(
-               guiGraphics, boxLeft, boxTop, allWidth, renderPositions.y - boxTop, 4.0F, backgroundColor1
+               guiGraphics, boxLeft, boxTop, allWidth, renderPositions.y - boxTop, 4.0F, backgroundColor
             );
             float tY = boxTop + 2.0F;
             for (TagLine line : lines) {

@@ -1,20 +1,25 @@
 package tech.nilore.modules.impl.misc;
 
-import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
-import tech.nilore.Nilore;
+import net.minecraft.tags.EntityTypeTags;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import tech.nilore.asm.patch.access.Access;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.impl.EventClientWorld;
 import tech.nilore.events.impl.EventMotion;
 import tech.nilore.events.impl.EventPacket;
-import tech.nilore.events.impl.EventUpdate;
+import tech.nilore.events.impl.EventServerPacket;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
-import tech.nilore.modules.impl.move.Scaffold;
-import tech.nilore.utils.NetworkUtils;
+import tech.nilore.utils.PacketUtils;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.FloatValue;
 
@@ -24,153 +29,232 @@ import tech.nilore.values.impl.FloatValue;
    category = Category.MISC
 )
 public class NoFall extends Module {
-   public static NoFall INSTANCE;
-   private static final int GROUND_CANCEL_TICKS = 3;
-   private static final int BOOST_TIMEOUT_TICKS = 20;
-   private static final double LANDING_LIFT = 0.001;
-   public boolean jumpLandingBoost = false;
-   public boolean boostActive = false;
-   private final FloatValue fallDistanceSetting = ValueBuilder.create(this, "Fall Distance")
+   private static final double POSITION_EPSILON = 1.0E-8;
+   private static final int MAX_STATE_TICKS = 40;
+   private static final int POSITION_REMINDER = 20;
+   public final FloatValue fallDistance = ValueBuilder.create(this, "Fall Distance")
       .setDefaultFloatValue(3.0F)
-      .setMinFloatValue(0.0F)
-      .setMaxFloatValue(10.0F)
-      .setFloatStep(0.5F)
+      .setMinFloatValue(1.0F)
+      .setMaxFloatValue(15.0F)
+      .setFloatStep(1.0F)
       .build()
       .getFloatValue();
-   private boolean fallDistanceReached = false;
-   private boolean sentFlyPacket = false;
-   private int jumpTicks = 0;
-   private boolean jumpRestorePending = false;
-   private int suppressGroundTicks = 0;
-   private int boostTicks = 0;
-
-   public NoFall() {
-      INSTANCE = this;
-   }
+   private LocalPlayer trackedPlayer;
+   private volatile NoFall.Mode state = NoFall.Mode.IDLE;
+   private int stateTicks;
+   private int correctionId;
+   private boolean forcePositionUpdate;
 
    @Override
    public void onEnable() {
-      this.reset();
+      this.performActionImpl();
    }
 
    @Override
    public void onDisable() {
-      this.reset();
+      if (mc.player != null && mc.player == this.trackedPlayer && (this.isValidEx() || this.forcePositionUpdate)) {
+         setPositionReminder(mc.player, POSITION_REMINDER);
+      }
+
+      this.performActionImpl();
    }
 
-   private void reset() {
-      this.fallDistanceReached = false;
-      this.sentFlyPacket = false;
-      this.jumpLandingBoost = false;
-      this.boostActive = false;
-      this.jumpTicks = 0;
-      this.jumpRestorePending = false;
-      this.suppressGroundTicks = 0;
-      this.boostTicks = 0;
+   private static void setPositionReminder(LocalPlayer player, int ticks) {
+      try {
+         Access.set(player, "positionReminder", ticks);
+      } catch (Exception ignored) {
+      }
    }
 
-   @EventTarget(4)
+   public boolean isValidEx() {
+      NoFall.Mode state2 = this.state;
+      return state2 == NoFall.Mode.WAIT_CORRECTION || state2 == NoFall.Mode.WAIT_CONFIRM || state2 == NoFall.Mode.REPLACE_POSITION;
+   }
+
+   @EventTarget
+   public void onClientWorld(EventClientWorld event) {
+      this.performActionImpl();
+   }
+
+   @EventTarget
    public void onMotion(EventMotion event) {
-      if (mc.player == null || mc.isSingleplayer()) {
+      if (event.getType() != EventType.PRE) {
          return;
       }
 
-      if (mc.player.onClimbable()) {
-         this.fallDistanceReached = false;
-         return;
-      }
-
-      if (!mc.player.onGround()) {
-         if (mc.player.fallDistance >= this.fallDistanceSetting.getCurrentValue()) {
-            this.fallDistanceReached = true;
-         } else if (!this.boostActive) {
-            this.sentFlyPacket = false;
+      LocalPlayer player = mc.player;
+      if (player != null && mc.level != null && player.isAlive()) {
+         if (player != this.trackedPlayer) {
+            this.performActionImpl();
+            this.trackedPlayer = player;
          }
 
-         return;
-      }
-
-      if (this.fallDistanceReached) {
-         this.fallDistanceReached = false;
-         if (!this.sentFlyPacket) {
-            this.sentFlyPacket = true;
-            this.boostActive = true;
-            NetworkUtils.sendPacketNoEvent(
-               new ServerboundPlayerCommandPacket(mc.player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING)
-            );
-            mc.player.setPos(mc.player.getX(), mc.player.getY() + LANDING_LIFT, mc.player.getZ());
-            this.suppressGroundTicks = GROUND_CANCEL_TICKS;
-            this.boostTicks = BOOST_TIMEOUT_TICKS;
-            this.jumpTicks = 1;
-            this.jumpRestorePending = true;
+         if (this.forcePositionUpdate) {
+            setPositionReminder(player, POSITION_REMINDER);
+            this.forcePositionUpdate = false;
          }
+
+         if (this.isValidEx()) {
+            if (++this.stateTicks > MAX_STATE_TICKS) {
+               setPositionReminder(player, POSITION_REMINDER);
+               this.performActionAlt();
+            }
+         } else if (isValid(player) && this.isValidFall(player)) {
+            if (this.state == NoFall.Mode.IDLE) {
+               this.state = NoFall.Mode.WAIT_CONTACT;
+            }
+         } else {
+            if (this.state == NoFall.Mode.WAIT_CONTACT) {
+               this.performActionAlt();
+            }
+         }
+      } else {
+         this.performActionImpl();
       }
    }
 
    @EventTarget
-   public void onPacketSend(EventPacket packetEvent) {
-      if (mc.player == null || packetEvent.getType() != EventType.SEND || this.suppressGroundTicks <= 0) {
-         return;
-      }
-
-      if (packetEvent.getPacket() instanceof ServerboundMovePlayerPacket movePacket && movePacket.isOnGround()) {
-         packetEvent.setCancelled(true);
+   public void onServerPacket(EventServerPacket event) {
+      if (event.getPacket() instanceof ClientboundPlayerPositionPacket positionPacket) {
+         LocalPlayer player = mc.player;
+         mc.execute(() -> {
+            if (this.isEnabled()
+               && player != null
+               && player == mc.player
+               && player == this.trackedPlayer
+               && mc.getConnection() != null
+               && this.isValidEx()) {
+               this.correctionId = positionPacket.id();
+               this.stateTicks = 0;
+               this.state = NoFall.Mode.WAIT_CONFIRM;
+            }
+         });
       }
    }
 
    @EventTarget
-   public void onGameTick(EventUpdate event) {
-      if (mc.player == null || mc.options == null || mc.getWindow() == null) {
+   public void onPacket(EventPacket event) {
+      if (event.getType() != EventType.SEND) {
          return;
       }
 
-      if (this.suppressGroundTicks > 0) {
-         this.suppressGroundTicks--;
+      LocalPlayer player = mc.player;
+      if (player == null || player != this.trackedPlayer || mc.level == null || mc.getConnection() == null) {
+         this.performActionImpl();
+         return;
       }
 
-      if (this.boostTicks > 0 && --this.boostTicks == 0) {
-         this.boostActive = false;
-         this.sentFlyPacket = false;
+      if (!mc.getConnection().getConnection().isConnected()) {
+         return;
       }
 
-      if (this.jumpTicks > 0) {
-         this.jumpTicks--;
-         if (this.scaffoldActive()) {
-            this.jumpTicks = 0;
-            return;
+      if (event.getPacket() instanceof ServerboundMovePlayerPacket movePacket) {
+         if (this.state == NoFall.Mode.WAIT_CONTACT && movePacket.isOnGround()) {
+            this.performAction(event, player);
+         } else if (this.state == NoFall.Mode.REPLACE_POSITION && movePacket instanceof ServerboundMovePlayerPacket.PosRot) {
+            this.performAction(event, movePacket, player);
+         } else if (this.isValidEx()) {
+            event.setCancelled(true);
          }
-
-         mc.options.keyJump.setDown(true);
-         return;
-      }
-
-      if (this.jumpRestorePending) {
-         this.jumpRestorePending = false;
-         mc.options.keyJump.setDown(InputConstants.isKeyDown(mc.getWindow(), mc.options.keyJump.getKey().getValue()));
+      } else if (this.state == NoFall.Mode.WAIT_CONFIRM
+         && event.getPacket() instanceof ServerboundAcceptTeleportationPacket teleportPacket
+         && teleportPacket.getId() == this.correctionId) {
+         try {
+            PacketUtils.sendPacket(teleportPacket);
+            event.setCancelled(true);
+            this.stateTicks = 0;
+            this.state = NoFall.Mode.REPLACE_POSITION;
+         } catch (RuntimeException e) {
+            this.performActionAlt();
+            throw e;
+         }
       }
    }
 
-   private boolean scaffoldActive() {
-      for (Module module : Nilore.getInstance().getModuleManager().getModules()) {
-         if (module instanceof Scaffold && module.isEnabled()) {
-            return true;
+   private void performAction(EventPacket event, LocalPlayer player) {
+      if (LivingEntity.canGlideUsing(player.getItemBySlot(EquipmentSlot.CHEST), EquipmentSlot.CHEST)) {
+         this.performActionAlt();
+      } else {
+         this.state = NoFall.Mode.WAIT_CORRECTION;
+         this.stateTicks = 0;
+
+         try {
+            PacketUtils.sendPacket(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
+            event.setCancelled(true);
+         } catch (RuntimeException e) {
+            this.performActionAlt();
+            throw e;
          }
       }
-
-      return false;
    }
 
-   @EventTarget
-   public void onPacket(EventPacket packetEvent) {
-      if (mc.player == null) {
-         return;
+   private void performAction(EventPacket event, ServerboundMovePlayerPacket movePacket, LocalPlayer player) {
+      double x = movePacket.getX(player.getX());
+      double y = movePacket.getY(player.getY()) + POSITION_EPSILON;
+      double z = movePacket.getZ(player.getZ());
+      ServerboundMovePlayerPacket.PosRot full = new ServerboundMovePlayerPacket.PosRot(
+         x, y, z, movePacket.getYRot(player.getYRot()), movePacket.getXRot(player.getXRot()), false, false
+      );
+
+      try {
+         PacketUtils.sendPacket(full);
+         event.setCancelled(true);
+         player.setPos(x, y, z);
+         player.setOnGround(false);
+         player.horizontalCollision = false;
+         player.minorHorizontalCollision = false;
+         player.verticalCollision = false;
+         player.verticalCollisionBelow = false;
+         player.resetFallDistance();
+         this.forcePositionUpdate = true;
+      } finally {
+         this.performActionAlt();
+      }
+   }
+
+   private static boolean isValid(LocalPlayer player) {
+      return !player.onGround()
+         && !player.isPassenger()
+         && !player.getAbilities().mayfly
+         && !player.getAbilities().flying
+         && !player.isFallFlying()
+         && !player.isInWater()
+         && !player.isInLava()
+         && !player.onClimbable()
+         && player.getDeltaMovement().y < 0.0;
+   }
+
+   private boolean isValidFall(LocalPlayer player) {
+      if (player.getType().is(EntityTypeTags.FALL_DAMAGE_IMMUNE)) {
+         return false;
       }
 
-      if (this.sentFlyPacket && packetEvent.getPacket() instanceof ClientboundPlayerPositionPacket) {
-         mc.player.setPos(mc.player.getX(), mc.player.getY() + 1.0E-9, mc.player.getZ());
-         this.sentFlyPacket = false;
-         this.boostActive = false;
-         this.boostTicks = 0;
+      float distance = (float)(player.fallDistance + Math.max(0.0, -player.getDeltaMovement().y));
+      if (distance < this.fallDistance.getCurrentValue()) {
+         return false;
       }
+
+      float remaining = distance - (float)player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE);
+      return Math.ceil(remaining * player.getAttributeValue(Attributes.FALL_DAMAGE_MULTIPLIER)) > 0.0;
+   }
+
+   private void performActionAlt() {
+      this.state = NoFall.Mode.IDLE;
+      this.stateTicks = 0;
+      this.correctionId = 0;
+   }
+
+   private void performActionImpl() {
+      this.trackedPlayer = null;
+      this.forcePositionUpdate = false;
+      this.performActionAlt();
+   }
+
+   private enum Mode {
+      IDLE,
+      WAIT_CONTACT,
+      WAIT_CORRECTION,
+      WAIT_CONFIRM,
+      REPLACE_POSITION
    }
 }

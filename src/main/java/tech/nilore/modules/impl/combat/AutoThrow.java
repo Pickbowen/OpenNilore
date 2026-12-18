@@ -11,7 +11,6 @@ import tech.nilore.modules.impl.misc.Helper;
 import tech.nilore.modules.impl.misc.PearlPrediction;
 import tech.nilore.modules.impl.misc.Teams;
 import tech.nilore.modules.impl.move.AutoMLG;
-import tech.nilore.modules.impl.move.Blink;
 import tech.nilore.modules.impl.move.Scaffold;
 import tech.nilore.modules.impl.move.Stuck;
 import tech.nilore.utils.BlinkingPlayer;
@@ -106,13 +105,12 @@ public class AutoThrow extends Module {
 
       Scaffold scaffold = (Scaffold)Nilore.getInstance().getModuleManager().getModule(Scaffold.class);
       Stuck stuck = (Stuck)Nilore.getInstance().getModuleManager().getModule(Stuck.class);
-      Blink blink = (Blink)Nilore.getInstance().getModuleManager().getModule(Blink.class);
       AutoMLG autoMLG = (AutoMLG)Nilore.getInstance().getModuleManager().getModule(AutoMLG.class);
       AttackCrystal attackCrystal = (AttackCrystal)Nilore.getInstance().getModuleManager().getModule(AttackCrystal.class);
       Aura aura = (Aura)Nilore.getInstance().getModuleManager().getModule(Aura.class);
       Helper helper = (Helper)Nilore.getInstance().getModuleManager().getModule(Helper.class);
       PearlPrediction pearlPrediction = (PearlPrediction)Nilore.getInstance().getModuleManager().getModule(PearlPrediction.class);
-      if (scaffold != null && scaffold.isEnabled() || stuck != null && stuck.isEnabled() || blink != null && blink.isEnabled()) {
+      if (scaffold != null && scaffold.isEnabled() || stuck != null && stuck.isEnabled()) {
          this.cancelThrow(false);
          return;
       }

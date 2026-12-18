@@ -1,22 +1,17 @@
 package tech.nilore.utils.network;
 
+import tech.nilore.Nilore;
 import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventGlobalPacket;
+import tech.nilore.events.impl.EventServerPacket;
 import java.util.concurrent.LinkedBlockingQueue;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 
-/**
- * Delays selected inbound packets so a module can re-time them against the server tick.
- *
- * <p>Held packets are replayed through {@link #handlePacket(Packet, boolean)}; the flag says whether
- * the replay re-publishes the receive event. The velocity path passes {@code false}: republishing
- * there feeds the module its own held motion packet again and re-arms the hold forever.</p>
- */
 public final class ServerPacketManager {
    private static final Minecraft mc = Minecraft.getInstance();
    private static final long DEFAULT_LONG = -1337L;
@@ -32,7 +27,9 @@ public final class ServerPacketManager {
    }
 
    public static void performAction() {
-      active = true;
+      if (!active) {
+         active = true;
+      }
    }
 
    public static void performActionImpl() {
@@ -66,10 +63,11 @@ public final class ServerPacketManager {
 
       synchronized (packets) {
          if (active) {
-            tech.nilore.Nilore instance = tech.nilore.Nilore.getInstance();
+            Nilore instance = Nilore.getInstance();
             if (instance != null && instance.getEventManager() != null) {
-               instance.getEventManager().call(new tech.nilore.events.impl.EventServerPacket(packet));
+               instance.getEventManager().call(new EventServerPacket(packet));
             }
+
             if (PacketUtils.canDelay(packet)) {
                packets.add(packet);
                return true;
@@ -91,7 +89,6 @@ public final class ServerPacketManager {
       packets.clear();
    }
 
-   /** Replays everything that is held. */
    public static void setActive(boolean flag) {
       if (mc.getConnection() == null) {
          clear();
@@ -129,7 +126,6 @@ public final class ServerPacketManager {
       }
    }
 
-   /** Replays one tick worth of held packets, up to the next keep-alive marker. */
    public static void setActiveEx(boolean flag) {
       if (mc.getConnection() == null) {
          clear();
@@ -162,32 +158,27 @@ public final class ServerPacketManager {
       }
    }
 
+   @SuppressWarnings({"rawtypes", "unchecked"})
    public static void handlePacket(Packet<?> packet) {
       if (mc.getConnection() != null) {
          ((Packet) packet).handle(mc.getConnection());
       }
    }
 
-   /**
-    * Replays one packet.
-    *
-    * <p>{@code flag} republishes the receive event for the replayed packet, which is what lets a
-    * cancel stop the replay — the reference behaviour, previously dropped here. The velocity path
-    * reaches the one-argument overload instead: republishing there would feed the module its own
-    * held motion packet again and re-arm the hold forever.</p>
-    */
    public static void handlePacket(Packet<?> packet, boolean flag) {
       if (flag) {
-         tech.nilore.Nilore instance = tech.nilore.Nilore.getInstance();
+         Nilore instance = Nilore.getInstance();
          if (instance == null || instance.getEventManager() == null) {
             return;
          }
+
          EventGlobalPacket event = new EventGlobalPacket(EventType.RECEIVE, packet);
          instance.getEventManager().call(event);
          if (event.isCancelled()) {
             return;
          }
-         packet = (Packet<?>) event.getPacket();
+
+         packet = event.getPacket();
       }
 
       MovementFreezeManager.handlePacket(packet);

@@ -75,6 +75,7 @@ public class Disabler extends Module {
 
    private boolean sprintState;
    private boolean perfectInitialized;
+   private boolean rotationInitialized;
    private boolean teleportRotationPending;
    private int previousSelectedSlot;
    private int lastSelectedSlot = -1;
@@ -85,6 +86,7 @@ public class Disabler extends Module {
    @Override
    public void onEnable() {
       this.perfectInitialized = false;
+      this.rotationInitialized = false;
       this.teleportRotationPending = false;
       this.lastSelectedSlot = -1;
    }
@@ -92,6 +94,7 @@ public class Disabler extends Module {
    @Override
    public void onDisable() {
       this.perfectInitialized = false;
+      this.rotationInitialized = false;
       this.teleportRotationPending = false;
       this.lastSelectedSlot = -1;
    }
@@ -99,6 +102,7 @@ public class Disabler extends Module {
    @EventTarget
    public void onRespawn(EventRespawn event) {
       this.perfectInitialized = false;
+      this.rotationInitialized = false;
       this.teleportRotationPending = false;
       this.lastSelectedSlot = -1;
       this.previousSelectedSlot = 0;
@@ -109,6 +113,16 @@ public class Disabler extends Module {
    }
 
    /** Keeps a yaw packet continuous with the last angle the server acknowledged. */
+   public static void resetSprintState() {
+      try {
+         Module module = Nilore.getInstance().getModuleManager().getModule(Disabler.class);
+         if (module instanceof Disabler disabler) {
+            disabler.sprintState = false;
+         }
+      } catch (RuntimeException ignored) {
+      }
+   }
+
    public static float normalizeYawDiff(float yaw, float previousYaw) {
       float diff = yaw - previousYaw;
       while (diff > 180.0F) {
@@ -203,7 +217,17 @@ public class Disabler extends Module {
             return;
          }
 
+         if (!this.rotationInitialized) {
+            this.trackRotation(move);
+            return;
+         }
+
+         boolean teleporting = this.teleportRotationPending;
          this.adjustPerfectRotation(move);
+         if (teleporting) {
+            this.trackRotation(move);
+            return;
+         }
          this.adjustRotation(move, event);
          return;
       }
@@ -284,6 +308,7 @@ public class Disabler extends Module {
 
    /** Records the angle that actually left the client, unchanged. */
    private void trackRotation(ServerboundMovePlayerPacket move) {
+      this.rotationInitialized = true;
       if (move.hasRotation()) {
          this.lastPitch = (Float)Access.get(move, "xRot");
          this.factor = (Float)Access.get(move, "yRot");
@@ -316,12 +341,14 @@ public class Disabler extends Module {
       }
       pendingCloseInteract = false;
       activeData = false;
+      tech.nilore.utils.ItemUseDispatcher.clearInteractRotation();
    }
 
    /** Tick-head safety net: a tick without a movement packet must not leak the window. */
    public static void forceCloseInteractWindow() {
       pendingCloseInteract = false;
       activeData = false;
+      tech.nilore.utils.ItemUseDispatcher.clearInteractRotation();
    }
 
    public static boolean isInteractWindowOpen() {

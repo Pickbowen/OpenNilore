@@ -1,49 +1,48 @@
 package tech.nilore.modules.impl.move;
 
 import tech.nilore.events.api.EventTarget;
-import tech.nilore.events.api.types.EventType;
-import tech.nilore.events.impl.EventMotion;
-import tech.nilore.events.impl.EventMoveInput;
 import tech.nilore.events.impl.EventStuckInBlock;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
+import tech.nilore.utils.MovementUtils;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.phys.Vec3;
 
 @ModuleInfo(
    name = "FastWeb",
-   description = "Allows you to walk faster on cobwebs",
+   description = "Fast Web",
    category = Category.MOVEMENT,
    hidden = true
 )
 public class FastWeb extends Module {
-   private int playerInWebTick;
-   private int ticksInWeb;
-
    @EventTarget
-   public void onMotion(EventMotion event) {
-      if (event.getType() == EventType.POST && this.playerInWebTick < mc.player.tickCount) {
-         this.ticksInWeb = 0;
+   public void onBlockState(EventStuckInBlock event) {
+      if (mc.player == null || mc.level == null) {
+         return;
       }
-   }
 
-   @EventTarget
-   public void onJump(EventMoveInput event) {
-      if (this.ticksInWeb > 1) {
-         event.setJump(false);
+      if (event.getState().getBlock() != Blocks.COBWEB) {
+         return;
       }
-   }
 
-   @EventTarget
-   public void onStuck(EventStuckInBlock event) {
-      if (event.getState().getBlock() == Blocks.COBWEB) {
-         this.playerInWebTick = mc.player.tickCount;
-         this.ticksInWeb++;
-         if (this.ticksInWeb > 5) {
-            Vec3 newSpeed = new Vec3(0.88, 1.88, 0.88);
-            event.setStuckSpeedMultiplier(newSpeed);
+      if (MovementUtils.isValid()) {
+         double d = MovementUtils.countData >= 2 ? 0.5 : 0.35F;
+         double d2 = Math.toRadians(MovementUtils.getProgress());
+         double d3 = -Math.sin(d2);
+         double d4 = Math.cos(d2);
+         double dist = Math.sqrt(d3 * d3 + d4 * d4);
+         if (dist > 0.0) {
+            d3 /= dist;
+            d4 /= dist;
          }
+
+         mc.player.setDeltaMovement(d3 * d, mc.player.getDeltaMovement().y, d4 * d);
+      } else {
+         MovementUtils.performAction();
       }
+
+      mc.player.setDeltaMovement(
+         mc.player.getDeltaMovement().x, mc.options.keyJump.isDown() ? 1.4 : -3.6, mc.player.getDeltaMovement().z
+      );
    }
 }

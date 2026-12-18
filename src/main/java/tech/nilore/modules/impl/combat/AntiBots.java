@@ -3,6 +3,7 @@ package tech.nilore.modules.impl.combat;
 import tech.nilore.Nilore;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
+import tech.nilore.events.impl.EventClientWorld;
 import tech.nilore.events.impl.EventMotion;
 import tech.nilore.events.impl.EventPacket;
 import tech.nilore.events.impl.EventRespawn;
@@ -11,10 +12,13 @@ import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.utils.ChatUtils;
 import tech.nilore.values.ValueBuilder;
+import tech.nilore.values.impl.BooleanValue;
 import tech.nilore.values.impl.FloatValue;
 import com.mojang.authlib.GameProfile;
 import it.unimi.dsi.fastutil.ints.IntListIterator;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -23,10 +27,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
-import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Action;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
 
 @ModuleInfo(
@@ -40,6 +46,7 @@ public class AntiBots extends Module {
    private static final Map<UUID, Long> uuids = new ConcurrentHashMap<>();
    private static final Set<Integer> ids = new HashSet<>();
    private static final Map<UUID, Long> respawnTime = new ConcurrentHashMap<>();
+   private static final List<Player> exclude = new ArrayList<>();
    private final FloatValue respawnTimeValue = ValueBuilder.create(this, "Respawn Time")
       .setDefaultFloatValue(2500.0F)
       .setFloatStep(100.0F)
@@ -47,6 +54,9 @@ public class AntiBots extends Module {
       .setMaxFloatValue(10000.0F)
       .build()
       .getFloatValue();
+   public final BooleanValue checkShop = ValueBuilder.create(this, "Check Shop").setDefaultBooleanValue(true).build().getBooleanValue();
+   public final BooleanValue checkInvisible = ValueBuilder.create(this, "Check Invisible").setDefaultBooleanValue(true).build().getBooleanValue();
+   public final BooleanValue checkLatestBot = ValueBuilder.create(this, "Check LatestBot").setDefaultBooleanValue(true).build().getBooleanValue();
 
    public static boolean isBedWarsBot(Entity entity) {
       AntiBots module = (AntiBots)Nilore.getInstance().getModuleManager().getModule(AntiBots.class);
@@ -60,23 +70,69 @@ public class AntiBots extends Module {
    }
 
    public static boolean isBot(Entity entity) {
-      return ids.contains(entity.getId());
+      if (ids.contains(entity.getId())) {
+         return true;
+      }
+
+      AntiBots module;
+      try {
+         module = (AntiBots)Nilore.getInstance().getModuleManager().getModule(AntiBots.class);
+      } catch (Exception var3) {
+         return false;
+      }
+
+      if (module == null || !module.isEnabled()) {
+         return false;
+      }
+
+      if (entity instanceof Player player) {
+         if (player.getGameProfile().name().isEmpty() && module.checkShop.getCurrentValue()) {
+            return true;
+         }
+
+         if (module.checkLatestBot.getCurrentValue()) {
+            if (exclude.contains(player)) {
+               return false;
+            }
+
+            boolean noArmor = true;
+
+            for (int slot = 36; slot <= 39; slot++) {
+               if (!player.getInventory().getItem(slot).isEmpty()) {
+                  noArmor = false;
+                  break;
+               }
+            }
+
+            boolean noWeapon = player.getMainHandItem().isEmpty() && player.getOffhandItem().isEmpty();
+            if (noArmor && noWeapon) {
+               float yaw = Math.abs(Mth.wrapDegrees(player.getYRot()));
+               if (yaw <= 0.0F || Math.abs(yaw - 90.0F) <= 0.0F || Math.abs(yaw - 180.0F) <= 0.0F) {
+                  return true;
+               }
+
+               exclude.add(player);
+            }
+         }
+
+         return !player.isAlive() || player.isInvisible() || player.getHealth() == 0.0F;
+      } else {
+         return true;
+      }
    }
 
    @EventTarget
    public void bedWarsBot(EventPacket e) {
       if (e.getType() == EventType.RECEIVE && mc.level != null) {
-         if (e.getPacket() instanceof ClientboundPlayerInfoUpdatePacket) {
-            ClientboundPlayerInfoUpdatePacket packet = (ClientboundPlayerInfoUpdatePacket)e.getPacket();
+         if (e.getPacket() instanceof ClientboundPlayerInfoUpdatePacket packet) {
             if (packet.actions().contains(Action.ADD_PLAYER)) {
-               for (net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Entry entry : packet.entries()) {
+               for (ClientboundPlayerInfoUpdatePacket.Entry entry : packet.entries()) {
                   GameProfile profile = entry.profile();
                   UUID id = profile.id();
                   respawnTime.put(id, System.currentTimeMillis());
                }
             }
-         } else if (e.getPacket() instanceof ClientboundAnimatePacket) {
-            ClientboundAnimatePacket packet = (ClientboundAnimatePacket)e.getPacket();
+         } else if (e.getPacket() instanceof ClientboundAnimatePacket packet) {
             Entity entity = mc.level.getEntity(packet.getId());
             if (entity != null && packet.getAction() == 0 && respawnTime.containsKey(entity.getUUID())) {
                respawnTime.remove(entity.getUUID());
@@ -91,6 +147,17 @@ public class AntiBots extends Module {
       entityIdDisplayNames.clear();
       ids.clear();
       uuids.clear();
+      exclude.clear();
+   }
+
+   @EventTarget
+   public void onClientWorld(EventClientWorld e) {
+      exclude.clear();
+   }
+
+   @Override
+   public void onDisable() {
+      exclude.clear();
    }
 
    @EventTarget
@@ -108,10 +175,9 @@ public class AntiBots extends Module {
    @EventTarget
    public void onPacket(EventPacket e) {
       if (e.getType() == EventType.RECEIVE) {
-         if (e.getPacket() instanceof ClientboundPlayerInfoUpdatePacket) {
-            ClientboundPlayerInfoUpdatePacket packet = (ClientboundPlayerInfoUpdatePacket)e.getPacket();
+         if (e.getPacket() instanceof ClientboundPlayerInfoUpdatePacket packet) {
             if (packet.actions().contains(Action.ADD_PLAYER)) {
-               for (net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Entry entry : packet.entries()) {
+               for (ClientboundPlayerInfoUpdatePacket.Entry entry : packet.entries()) {
                   if (entry.displayName() != null && entry.displayName().getSiblings().isEmpty() && entry.gameMode() == GameType.SURVIVAL) {
                      UUID uuid = entry.profile().id();
                      uuids.put(uuid, System.currentTimeMillis());
@@ -127,12 +193,11 @@ public class AntiBots extends Module {
                uuids.remove(packet.getUUID());
                ids.add(packet.getId());
             }
-         } else if (e.getPacket() instanceof ClientboundRemoveEntitiesPacket) {
-            ClientboundRemoveEntitiesPacket packet = (ClientboundRemoveEntitiesPacket)e.getPacket();
-            IntListIterator var9 = packet.getEntityIds().iterator();
+         } else if (e.getPacket() instanceof ClientboundRemoveEntitiesPacket packet) {
+            IntListIterator iterator = packet.getEntityIds().iterator();
 
-            while (var9.hasNext()) {
-               Integer entityId = (Integer)var9.next();
+            while (iterator.hasNext()) {
+               int entityId = iterator.nextInt();
                if (ids.contains(entityId)) {
                   String displayName = entityIdDisplayNames.get(entityId);
                   ChatUtils.addChatMessage("Bot Removed! (" + displayName + ")");

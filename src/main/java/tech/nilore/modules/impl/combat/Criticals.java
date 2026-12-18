@@ -5,7 +5,7 @@ import tech.nilore.asm.patch.access.Access;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventAttack;
-import tech.nilore.events.impl.EventUpdate;
+import tech.nilore.events.impl.EventMotion;
 import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
@@ -18,7 +18,7 @@ import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.ModeValue;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantments;
 
@@ -28,15 +28,19 @@ import net.minecraft.world.item.enchantment.Enchantments;
    category = Category.COMBAT
 )
 public class Criticals extends Module {
-   public final ModeValue mode = ValueBuilder.create(this, "Mode")
-      .setModes("Switch", "Stuck", "Packet")
-      .setDefaultModeIndex(0)
-      .build()
-      .getModeValue();
+   public static ModeValue mode;
 
    private int previousSlot = -1;
    private int attackCounter;
    private boolean fakeCritReady;
+
+   public Criticals() {
+      mode = ValueBuilder.create(this, "Mode")
+         .setModes("Switch", "Stuck", "Packet")
+         .setDefaultModeIndex(0)
+         .build()
+         .getModeValue();
+   }
 
    @Override
    public void onDisable() {
@@ -53,28 +57,28 @@ public class Criticals extends Module {
       }
 
       if (event.getType() == EventType.PRE) {
-         if (this.mode.isCurrentMode("Stuck")) {
+         if (isMode("Stuck")) {
             this.attackCounter++;
             if (this.attackCounter % 2 == 0) {
                this.fakeCritReady = true;
             }
          }
 
-         if (this.mode.isCurrentMode("Switch")) {
+         if (isMode("Switch")) {
             this.selectSword();
          }
 
          return;
       }
 
-      if (this.mode.isCurrentMode("Switch") && this.previousSlot != -1) {
+      if (isMode("Switch") && this.previousSlot != -1) {
          this.restoreSlot();
       }
    }
 
    @EventTarget
-   public void onUpdate(EventUpdate event) {
-      if (!this.mode.isCurrentMode("Stuck") || mc.player == null || mc.level == null) {
+   public void onMotion(EventMotion event) {
+      if (event.getType() != EventType.PRE || !isMode("Stuck") || mc.player == null || mc.level == null) {
          return;
       }
 
@@ -89,13 +93,6 @@ public class Criticals extends Module {
       }
    }
 
-   /**
-    * Reference {@code KillAura.isValidTarget}: the aim ray has to actually reach the box.
-    *
-    * <p>The local {@code Aura.isValidTarget} is a target-class filter with no ray at all, so testing
-    * it here froze the motion whenever a legal target merely existed nearby — including while the
-    * crosshair pointed somewhere else entirely.</p>
-    */
    private boolean isAimedAt(Entity target) {
       if (mc.player == null || mc.screen != null) {
          return false;
@@ -107,45 +104,50 @@ public class Criticals extends Module {
 
    private void selectSword() {
       this.previousSlot = -1;
-      Inventory inventory = mc.player.getInventory();
-      int selected = (Integer)Access.get(inventory, "selected");
+      int selected = (Integer)Access.get(mc.player.getInventory(), "selected");
       int slot = -1;
       double best = 0.0;
+      InventoryMenu menu = mc.player.inventoryMenu;
 
-      for (int i = 0; i < 9; i++) {
-         ItemStack stack = inventory.getItem(i);
-         if (stack.isEmpty() || selected == i) {
+      for (int i = 36; i < 45; i++) {
+         ItemStack stack = menu.getSlot(i).getItem();
+         if (stack.isEmpty() || selected == i - 36) {
             continue;
          }
 
          double score = stack.isEnchanted() ? InventoryUtils.getEnchantmentLevel(Enchantments.SHARPNESS, stack) * 0.5 : 0.0;
          if (score > best) {
             best = score;
-            slot = i;
+            slot = i - 36;
          }
       }
 
       if (slot != -1 && selected != slot) {
          this.previousSlot = selected;
-         Access.set(inventory, "selected", slot);
+         Access.set(mc.player.getInventory(), "selected", slot);
       }
    }
 
    private void restoreSlot() {
-      Inventory inventory = mc.player.getInventory();
-      Access.set(inventory, "selected", this.previousSlot);
-      int selected = (Integer)Access.get(inventory, "selected");
+      Access.set(mc.player.getInventory(), "selected", this.previousSlot);
+      int selected = (Integer)Access.get(mc.player.getInventory(), "selected");
       int carried = (Integer)Access.get(mc.gameMode, "carriedIndex");
       if (selected != carried) {
          Access.set(mc.gameMode, "carriedIndex", selected);
-         mc.getConnection().send(new ServerboundSetCarriedItemPacket(selected));
+         if (mc.getConnection() != null) {
+            mc.getConnection().send(new ServerboundSetCarriedItemPacket(selected));
+         }
       }
 
       this.previousSlot = -1;
    }
 
+   private static boolean isMode(String name) {
+      return mode != null && mode.isCurrentMode(name);
+   }
+
    public static boolean isPacketMode() {
       Module module = Nilore.getInstance().getModuleManager().getModule(Criticals.class);
-      return module instanceof Criticals criticals && criticals.isEnabled() && criticals.mode.isCurrentMode("Packet");
+      return module instanceof Criticals criticals && criticals.isEnabled() && isMode("Packet");
    }
 }
