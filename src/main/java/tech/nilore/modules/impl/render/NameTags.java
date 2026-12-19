@@ -83,7 +83,7 @@ public class NameTags extends Module {
             .getFloatValue();
     public BooleanValue hideMe = ValueBuilder.create(this, "Hide Me").setDefaultBooleanValue(true).build().getBooleanValue();
     public BooleanValue showGodItem = ValueBuilder.create(this, "Show GodItem").setDefaultBooleanValue(true).build().getBooleanValue();
-    public BooleanValue showMurder = ValueBuilder.create(this, "Show Murder").setDefaultBooleanValue(true).build().getBooleanValue();
+    public BooleanValue showMurder = ValueBuilder.create(this, "Show Murder").setDefaultBooleanValue(false).build().getBooleanValue();
     public BooleanValue distanceScale = ValueBuilder.create(this, "Distance Scale").setDefaultBooleanValue(false).build().getBooleanValue();
     private static final int color1 = new Color(0, 0, 0, 25).getRGB();
     private static final int color2 = new Color(0, 0, 0, 55).getRGB();

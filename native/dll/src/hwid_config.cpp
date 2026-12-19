@@ -23,7 +23,7 @@ bool read_spoof_switch(bool fallback) {
                                             static_cast<DWORD>(sizeof base / sizeof base[0]));
     if (n == 0 || n >= sizeof base / sizeof base[0]) return fallback;
 
-    const std::wstring path = std::wstring(base) + L"\\6b1e0d4a\\settings.json";
+    const std::wstring path = std::wstring(base) + L"\\.nilore\\settings.json";
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

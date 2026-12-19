@@ -21,42 +21,11 @@ std::wstring inject(DWORD pid) {
         return std::wstring();
     }
 
-    // The target's own image path tells us which JVM to ask, so read it once
-    // and reuse it for the attach backend.
-    std::wstring java_image;
-    {
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (process) {
-            wchar_t buf[MAX_PATH * 2] = {0};
-            DWORD size = static_cast<DWORD>(sizeof buf / sizeof buf[0]);
-            if (QueryFullProcessImageNameW(process, 0, buf, &size)) {
-                java_image.assign(buf, size);
-            }
-            CloseHandle(process);
-        }
+    std::wstring err = inject_in_memory(pid, dll_data, dll_size);
+    if (!err.empty()) {
+        diag::note(QStringLiteral("manual map 失败: ") + QString::fromStdWString(err));
     }
-
-    // Attach first. It hands the module to the JVM, which loads it on a thread
-    // it owns and calls Agent_OnAttach there - so any native code that expects
-    // a live JNIEnv gets one. The remote-thread backends below cannot offer
-    // that, which is why they are fallbacks rather than the default.
-    if (loader_settings::inject_mode() != 2 && !java_image.empty()) {
-        std::wstring attach_err =
-            inject_via_jvmti_attach(pid, java_image, dll_data, dll_size);
-        if (attach_err.empty()) return attach_err;
-        diag::note(QStringLiteral("JVMTI attach 失败，回退: ")
-                   + QString::fromStdWString(attach_err));
-        if (loader_settings::inject_mode() == 1) return attach_err;
-    }
-
-    std::wstring fast = inject_via_loadlibrary(pid, dll_data, dll_size);
-    if (fast.empty()) return fast;
-
-    diag::note(QStringLiteral("LoadLibrary 路径失败，回退 manual map: ") + QString::fromStdWString(fast));
-    std::wstring slow = inject_in_memory(pid, dll_data, dll_size);
-    if (slow.empty()) return slow;
-
-    return fast;
+    return err;
 }
 
 std::wstring inject_with_bypass(DWORD pid, const std::wstring& command_line,
@@ -153,14 +122,7 @@ std::wstring inject_file(DWORD pid, const std::wstring& dll_path) {
         return std::wstring();
     }
 
-    std::wstring fast = inject_via_loadlibrary(pid, bytes.data(), bytes.size());
-    if (fast.empty()) return fast;
-
-    diag::note(QStringLiteral("LoadLibrary 路径失败，回退 manual map: ")
-               + QString::fromStdWString(fast));
-    std::wstring slow = inject_in_memory(pid, bytes.data(), bytes.size());
-    if (slow.empty()) return slow;
-    return fast;
+    return inject_in_memory(pid, bytes.data(), bytes.size());
 }
 
 std::wstring inject_pair(DWORD pid, const std::wstring& spoofer_path,

@@ -25,27 +25,26 @@ QHash<QString, QVariant> g_cache;
 // Windows profile. Anti-cheat sweeps list %APPDATA% as a matter of course, and
 // unlike the temp files this one survived every session, so it was the most
 // durable artefact the project left on disk.
-constexpr wchar_t kSettingsDir[] = L"6b1e0d4a";
-constexpr wchar_t kLegacyDir[] = L"OpenNilore";
+constexpr wchar_t kSettingsDir[] = L".nilore";
+constexpr wchar_t kLegacyDirs[][16] = { L"6b1e0d4a", L"OpenNilore" };
 
-// One-time migration off the branded path, then removal of the old file and (if
-// now empty) the old directory, so nothing named OpenNilore is left behind.
 void migrate_legacy(const QString& base) {
     const QString current = QString::fromWCharArray(kSettingsDir);
-    const QString legacy = QString::fromWCharArray(kLegacyDir);
     QDir baseDir(base);
     if (baseDir.exists(current)) return;
 
-    QDir oldDir(baseDir.filePath(legacy));
-    const QString legacyFile = oldDir.filePath(QStringLiteral("settings.json"));
-    if (!QFile::exists(legacyFile)) return;
+    for (const auto& legacyName : kLegacyDirs) {
+        QDir oldDir(baseDir.filePath(QString::fromWCharArray(legacyName)));
+        const QString legacyFile = oldDir.filePath(QStringLiteral("settings.json"));
+        if (!QFile::exists(legacyFile)) continue;
 
-    baseDir.mkpath(current);
-    const QString target = baseDir.filePath(current) + QStringLiteral("/settings.json");
-    if (QFile::copy(legacyFile, target)) {
-        QFile::remove(legacyFile);
-        // rmdir only succeeds when the directory is empty: user files are kept.
-        QDir().rmdir(baseDir.filePath(legacy));
+        baseDir.mkpath(current);
+        const QString target = baseDir.filePath(current) + QStringLiteral("/settings.json");
+        if (QFile::copy(legacyFile, target)) {
+            QFile::remove(legacyFile);
+            QDir().rmdir(oldDir.path());
+        }
+        return;
     }
 }
 

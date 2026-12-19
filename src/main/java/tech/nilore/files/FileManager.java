@@ -16,11 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import oshi.SystemInfo;
-import oshi.hardware.HWDiskStore;
 
 public class FileManager {
    public static final Logger logger = LogManager.getLogger(FileManager.class);
@@ -86,11 +83,6 @@ public class FileManager {
    }
 
    static {
-      List<HWDiskStore> diskStores = new SystemInfo().getHardware().getDiskStores();
-      clientFolder = new File(
-         System.getenv("APPDATA")
-            + "\\"
-            + DigestUtils.md5Hex((diskStores.isEmpty() ? "NO_DISK_FOUND" : diskStores.get(0).getSerial()).getBytes(StandardCharsets.UTF_8))
-      );
+      clientFolder = new File(System.getenv("APPDATA"), ".nilore");
    }
 }

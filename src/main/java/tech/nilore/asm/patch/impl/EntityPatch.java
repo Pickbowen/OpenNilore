@@ -16,7 +16,10 @@ import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.impl.EventRayTrace;
 import tech.nilore.events.impl.EventStrafe;
 import tech.nilore.events.impl.EventStuckInBlock;
+import tech.nilore.modules.Module;
+import tech.nilore.modules.impl.move.NoPush;
 import tech.nilore.utils.BlinkingPlayer;
+import tech.nilore.utils.FakePlayerEntity;
 import tech.nilore.utils.movement.MovementFreezeManager;
 
 /**
@@ -90,6 +93,27 @@ public final class EntityPatch {
         if (other instanceof BlinkingPlayer) {
             callbackInfo.cancel();
         }
+    }
+
+    @WrapInvoke(
+            method = "push",
+            desc = "(Lnet/minecraft/world/entity/Entity;)V",
+            target = "net/minecraft/world/entity/Entity/push",
+            targetDesc = "(DDD)V"
+    )
+    public static void onPushEntity(Entity entity, Entity other, Invocation<Entity, Void> invocation) throws Exception {
+        if (Nilore.getInstance() != null && Nilore.getInstance().getModuleManager() != null) {
+            Module module = Nilore.getInstance().getModuleManager().getModule(NoPush.class);
+            if (module instanceof NoPush noPush && noPush.isEnabled()) {
+                invocation.args().set(0, 0.0);
+                invocation.args().set(2, 0.0);
+            }
+        }
+        if (other instanceof FakePlayerEntity fp && fp.spawned) {
+            invocation.args().set(0, 0.0);
+            invocation.args().set(2, 0.0);
+        }
+        invocation.call();
     }
 
     @Inject(

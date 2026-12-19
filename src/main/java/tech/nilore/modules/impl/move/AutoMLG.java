@@ -5,7 +5,6 @@ import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventClientTick;
 import tech.nilore.events.impl.EventDisableRotation;
-import tech.nilore.events.impl.EventHandlePacket;
 import tech.nilore.events.impl.EventPositionItem;
 import tech.nilore.events.impl.EventRunTicks;
 import tech.nilore.modules.Category;
@@ -13,6 +12,7 @@ import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.modules.impl.combat.Velocity;
+import tech.nilore.utils.MovementUtils;
 import tech.nilore.utils.RayTraceUtils;
 import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.utils.rotation.RotationManager;
@@ -23,10 +23,10 @@ import tech.nilore.values.impl.FloatValue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.core.Direction.Axis;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.world.InteractionHand;
@@ -37,8 +37,6 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.MaceItem;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.BushBlock;
@@ -75,8 +73,6 @@ public class AutoMLG extends Module {
    private boolean collectWaterPending;
    private int pendingActionTicks;
    private int previousSlot = -1;
-   private int ticksSinceTeleport = 100;
-   private BlockPos placedWaterPos;
    public boolean rotation = false;
 
    public boolean isValidEx() {
@@ -130,13 +126,6 @@ public class AutoMLG extends Module {
       }
    }
 
-   @EventTarget
-   public void onPacket(EventHandlePacket event) {
-      if (event.getPacket() instanceof ClientboundPlayerPositionPacket) {
-         this.ticksSinceTeleport = 0;
-      }
-   }
-
    @EventTarget(1)
    public void onTick(EventRunTicks event) {
       if (event.getType() != EventType.PRE) {
@@ -148,26 +137,17 @@ public class AutoMLG extends Module {
          return;
       }
 
-      ++this.ticksSinceTeleport;
-      if (this.ticksSinceTeleport < 3) {
-         return;
-      }
-
       if (this.coolDownTicks > 0) {
          --this.coolDownTicks;
-      }
-
-      if (this.placedWaterPos != null && mc.player.onGround()) {
-         this.retrievePlacedWater();
       }
    }
 
    @EventTarget
    public void onDisableRotation(EventDisableRotation event) {
-      if (mc.player == null || mc.level == null) {
+      if (mc.player == null || mc.level == null || MovementUtils.countPrimary < 3) {
          return;
       }
-      if (this.ticksSinceTeleport < 3 || mc.player.isUsingItem() || mc.screen != null) {
+      if (mc.player.isCreative() || mc.player.isUsingItem() || mc.screen != null) {
          return;
       }
 
@@ -188,38 +168,87 @@ public class AutoMLG extends Module {
          this.pendingActionTicks = 0;
       }
 
-      boolean shouldMLG = this.shouldMLG();
+      List<Entry> list = this.shouldMLG() ? collectItems() : List.of();
       boolean shouldAntiFire = this.fire.getCurrentValue()
          && mc.player.isOnFire()
          && !mc.player.hasEffect(MobEffects.FIRE_RESISTANCE)
          && !mc.player.isInWater()
          && !this.isAuraWorking()
          && this.coolDownTicks <= 0;
-      if (!shouldMLG && !shouldAntiFire) {
+      if (!list.isEmpty() || shouldAntiFire) {
+         int waterBucketSlot = this.getBucketSlot(Items.WATER_BUCKET);
+         if (waterBucketSlot != -1) {
+            if (list.isEmpty()) {
+               list = collectItems();
+            }
+
+            if (!list.isEmpty()) {
+               Entry entry = getEntry(list);
+               Rotation requested = ScaffoldRotationHelper.getRotation(entry.position(), Direction.UP);
+               if (requested != null) {
+                  this.previousSlot = mc.player.getInventory().getSelectedSlot();
+                  this.selectSlot(waterBucketSlot);
+                  RotationManager.requestRotation(gcdQuantize(requested), RotationManager.PRIORITY_MLG);
+                  this.rotationPending = true;
+                  this.collectWaterPending = true;
+                  this.rotation = true;
+                  return;
+               }
+            }
+         }
+      }
+
+      this.performActionAlt();
+   }
+
+   private void performActionAlt() {
+      int emptyBucketSlot = this.getBucketSlot(Items.BUCKET);
+      if (emptyBucketSlot == -1 || !this.collectWaterPending) {
          return;
       }
 
-      int waterBucketSlot = this.getBucketSlot(Items.WATER_BUCKET);
-      if (waterBucketSlot == -1) {
+      int reach = (int)Math.ceil(mc.player.blockInteractionRange());
+      BlockPos origin = mc.player.blockPosition();
+      ArrayList<BlockPos> candidates = new ArrayList<>();
+
+      for (int x = -reach; x <= reach; ++x) {
+         for (int y = -reach; y <= reach; ++y) {
+            for (int z = -reach; z <= reach; ++z) {
+               BlockPos pos = origin.offset(x, y, z);
+               FluidState fluid = mc.level.getFluidState(pos);
+               if (fluid.isSource() && fluid.getType() == Fluids.WATER) {
+                  candidates.add(pos);
+               }
+            }
+         }
+      }
+
+      candidates.removeIf(AutoMLG::isWaterBlocked);
+      if (candidates.isEmpty()) {
          return;
       }
 
-      BlockPos target = this.pickTarget();
-      if (target == null) {
-         return;
-      }
-
+      BlockPos target = candidates.getFirst();
       Rotation requested = ScaffoldRotationHelper.getRotation(target, Direction.UP);
       if (requested == null) {
          return;
       }
 
       this.previousSlot = mc.player.getInventory().getSelectedSlot();
-      this.selectSlot(waterBucketSlot);
+      this.selectSlot(emptyBucketSlot);
       RotationManager.requestRotation(gcdQuantize(requested), RotationManager.PRIORITY_MLG);
       this.rotationPending = true;
-      this.placedWaterPos = target.above();
+      this.collectWaterPending = false;
       this.rotation = true;
+   }
+
+   private static boolean isWaterBlocked(BlockPos pos) {
+      Rotation rotation = ScaffoldRotationHelper.getRotation(pos, Direction.UP);
+      if (rotation == null) {
+         return true;
+      }
+      BlockHitResult hit = RayTraceUtils.getFacedBlock(rotation.getYaw(), rotation.getPitch(), AutoMLG::isValidBlock);
+      return hit == null || !pos.equals(hit.getBlockPos());
    }
 
    private boolean shouldMLG() {
@@ -238,12 +267,8 @@ public class AutoMLG extends Module {
 
    @EventTarget
    public void onClientTick(EventClientTick event) {
-      if (!this.rotationPending || mc.player == null || mc.gameMode == null) {
-         return;
-      }
-
       Rotation current = RotationManager.getCurrentRotation();
-      if (current == null) {
+      if (current == null || !this.rotationPending || mc.player == null || mc.gameMode == null) {
          return;
       }
 
@@ -257,56 +282,49 @@ public class AutoMLG extends Module {
          }
       }
 
-      if (mc.player.getInventory().getItem(mc.player.getInventory().getSelectedSlot()).getItem().equals(Items.BUCKET)) {
+      if (mc.player.getInventory().getItem(mc.player.getInventory().getSelectedSlot()).getItem() == Items.BUCKET) {
          this.collectWaterPending = true;
       }
 
       this.performActionImpl();
    }
 
-   private BlockPos pickTarget() {
-      if (mc.level == null || mc.player == null) {
-         return null;
-      }
-
+   private static List<Entry> collectItems() {
+      ArrayList<Entry> list = new ArrayList<>();
       Vec3 velocity = mc.player.getDeltaMovement();
       int dx = (int)Math.ceil(velocity.x * velocity.x);
       int dy = (int)Math.ceil(velocity.y * velocity.y);
       int dz = (int)Math.ceil(velocity.z * velocity.z);
       BlockPos origin = mc.player.blockPosition();
       AABB playerBox = mc.player.getBoundingBox();
-      ArrayList<Entry> found = new ArrayList<>();
 
-      for (int i = -dx; i <= dx; i++) {
-         for (int j = -dz; j <= dz; j++) {
-            for (int k = 0; k <= dy; k++) {
-               BlockPos pos = origin.offset(i, 0, j).below(k);
+      for (int x = -dx; x <= dx; ++x) {
+         for (int z = -dz; z <= dz; ++z) {
+            for (int y = 0; y <= dy; ++y) {
+               BlockPos pos = origin.offset(x, 0, z).below(y);
                BlockState state = mc.level.getBlockState(pos);
-               AABB box = new AABB(pos).setMaxY((double)(pos.getY() + 3));
+               AABB box = new AABB(pos).setMaxY(pos.getY() + 3);
                if (box.intersects(playerBox) && !state.isAir()) {
-                  found.add(new Entry(pos, box));
+                  list.add(new Entry(pos, box));
                }
             }
          }
       }
 
-      if (found.isEmpty()) {
-         return null;
-      }
-
-      found.sort(Comparator.comparingInt(entry -> entry.position().getY()));
-      Collections.reverse(found);
-      int topY = found.getFirst().position().getY();
-      found.removeIf(entry -> entry.position().getY() != topY);
-
-      AABB box = mc.player.getBoundingBox();
-      Vec3 center = box.getCenter().with(Direction.Axis.Y, box.minY);
-      found.sort(Comparator.comparingDouble(entry -> Vec3.atLowerCornerOf(entry.position()).distanceToSqr(center)));
-      found.sort(Comparator.comparing(entry -> !entry.bounds().contains(mc.player.position())));
-      return found.getFirst().position();
+      return list;
    }
 
-   private record Entry(BlockPos position, AABB bounds) {
+   private static Entry getEntry(List<Entry> list) {
+      list.sort(Comparator.comparingInt(entry -> entry.position().getY()));
+      Collections.reverse(list);
+      int topY = list.getFirst().position().getY();
+      list.removeIf(entry -> entry.position().getY() != topY);
+
+      AABB box = mc.player.getBoundingBox();
+      Vec3 center = box.getCenter().with(Axis.Y, box.minY);
+      list.sort(Comparator.comparingDouble(entry -> Vec3.atLowerCornerOf(entry.position()).distanceToSqr(center)));
+      list.sort(Comparator.comparing(entry -> !entry.bounds().contains(mc.player.position())));
+      return list.getFirst();
    }
 
    private static boolean isValidBlock(BlockState state) {
@@ -345,134 +363,6 @@ public class AutoMLG extends Module {
       this.performActionImpl();
    }
 
-   private boolean hasEmptyBucket() {
-      for (int i = 0; i < 9; ++i) {
-         ItemStack stack = mc.player.getInventory().getItem(i);
-         if (stack == null || stack.getItem() != Items.BUCKET) {
-            continue;
-         }
-
-         return true;
-      }
-
-      return false;
-   }
-
-   private PlaceData findBestPlacePos() {
-      ArrayList<PlaceData> possibleBoxes = new ArrayList<>();
-      AABB originalBox = mc.player.getBoundingBox();
-      AABB playerBox = originalBox.move(mc.player.getDeltaMovement());
-
-      for (int x = -getXMotion(); x <= getXMotion(); ++x) {
-         for (int z = -getZMotion(); z <= getZMotion(); ++z) {
-            for (int y = 0; y <= getYMotion(); ++y) {
-               BlockPos pos = mc.player.blockPosition().offset(x, 0, z).below(y);
-               BlockState state = mc.level.getBlockState(pos);
-               AABB bb = new AABB(pos).setMaxY((double)(pos.getY() + 3));
-               if (!bb.intersects(playerBox) || state.isAir()) {
-                  continue;
-               }
-
-               possibleBoxes.add(new PlaceData(pos, bb, new AtomicBoolean(false)));
-            }
-         }
-      }
-
-      possibleBoxes.sort(Comparator.comparingDouble(p -> p.pos().getY()));
-      Collections.reverse(possibleBoxes);
-      PlaceData best = possibleBoxes.getFirst();
-      possibleBoxes.removeIf(p -> p.pos().getY() != best.pos().getY());
-      possibleBoxes.sort(
-         Comparator.comparingDouble(p -> Vec3.atLowerCornerOf(p.pos()).distanceToSqr(playerBox.getCenter().with(Direction.Axis.Y, playerBox.minY)))
-      );
-      possibleBoxes.sort(Comparator.comparing(p -> !p.bb().contains(mc.player.position())));
-      return possibleBoxes.getFirst();
-   }
-
-   private void retrievePlacedWater() {
-      BlockPos pos = this.placedWaterPos;
-      this.placedWaterPos = null;
-      if (pos == null || mc.level == null || this.previousSlot != -1) {
-         return;
-      }
-
-      BlockState state = mc.level.getBlockState(pos);
-      if (!state.getFluidState().isSource() || state.getFluidState().getType() != Fluids.WATER) {
-         return;
-      }
-
-      int bucketSlot = this.getBucketSlot(Items.BUCKET);
-      if (bucketSlot == -1) {
-         return;
-      }
-
-      if (this.previousSlot == -1) {
-         this.previousSlot = mc.player.getInventory().getSelectedSlot();
-      }
-      Rotation r = new Rotation(
-         mc.player.getEyePosition(), new Vec3((double)pos.getX() + 0.5, (double)pos.getY() + 0.5, (double)pos.getZ() + 0.5)
-      );
-      this.selectSlot(bucketSlot);
-      this.interactItem(r);
-   }
-
-   public static boolean isAirBlocksBelow(int high) {
-      ArrayList<PlaceData> possibleBoxes = new ArrayList<>();
-
-      for (int x = -getXMotion(); x <= getXMotion(); ++x) {
-         for (int z = -getZMotion(); z <= getZMotion(); ++z) {
-            for (int y = 0; y <= high; ++y) {
-               BlockPos pos = mc.player.blockPosition().offset(x, 0, z).below(y);
-               BlockState state = mc.level.getBlockState(pos);
-               AABB bb = new AABB(pos).setMaxY((double)(pos.getY() + 3));
-               if (!bb.intersects(mc.player.getBoundingBox()) || state.isAir()) {
-                  continue;
-               }
-
-               possibleBoxes.add(new PlaceData(pos, bb, new AtomicBoolean(false)));
-            }
-         }
-      }
-
-      return possibleBoxes.isEmpty();
-   }
-
-   private static int getYMotion() {
-      return (int)Math.ceil(mc.player.getDeltaMovement().y * mc.player.getDeltaMovement().y);
-   }
-
-   private static int getXMotion() {
-      return (int)Math.ceil(mc.player.getDeltaMovement().x * mc.player.getDeltaMovement().x);
-   }
-
-   private static int getZMotion() {
-      return (int)Math.ceil(mc.player.getDeltaMovement().z * mc.player.getDeltaMovement().z);
-   }
-
-   private static boolean nextTickWillLanding() {
-      return isAirBlocksBelow(getYMotion());
-   }
-
-   private void retrieveWaterBlock() {
-      if (this.previousSlot == -1) {
-         this.previousSlot = mc.player.getInventory().getSelectedSlot();
-      }
-      int emptyBucketSlot = this.getBucketSlot(Items.BUCKET);
-      if (emptyBucketSlot == -1) {
-         return;
-      }
-
-      BlockPos pos = findScoopableWaterBlock();
-      if (pos == null) {
-         return;
-      }
-
-      Rotation r = getLookAtWaterBlock(pos);
-      this.selectSlot(emptyBucketSlot);
-      this.interactItem(r);
-      this.collectWaterPending = false;
-   }
-
    private int getBucketSlot(Item item) {
       for (int i = 0; i < 9; ++i) {
          ItemStack stack = mc.player.getInventory().getItem(i);
@@ -489,86 +379,10 @@ public class AutoMLG extends Module {
    public int getMacePriority() {
       return this.macePriority.getCurrentValue()
             && mc.player != null
-            && mc.player.getMainHandItem().getItem() instanceof MaceItem
-            && MaceItem.canSmashAttack(mc.player)
+            && mc.player.getMainHandItem().getItem() instanceof net.minecraft.world.item.MaceItem
+            && net.minecraft.world.item.MaceItem.canSmashAttack(mc.player)
          ? 1
          : 0;
-   }
-
-   private static int findHotbarItem(Item item) {
-      for (int i = 0; i < 9; i++) {
-         if (mc.player.getInventory().getItem(i).getItem() == item) {
-            return i;
-         }
-      }
-
-      return -1;
-   }
-
-   private static Rotation getLookAtWaterBlock(BlockPos targetPos) {
-      if (mc.player == null || targetPos == null) {
-         return new Rotation(0.0F, 0.0F);
-      }
-
-      Rotation rotation = ScaffoldRotationHelper.getRotation(targetPos, Direction.UP);
-      return rotation == null ? new Rotation(mc.player.getYRot(), mc.player.getXRot()) : rotation;
-   }
-
-   public void interactItem(Rotation rotation) {
-      RotationManager.requestRotation(gcdQuantize(rotation), RotationManager.PRIORITY_MLG);
-      this.rotationPending = true;
-      this.rotation = true;
-   }
-
-   public static BlockPos findScoopableWaterBlock() {
-      Level world = mc.level;
-      BlockPos playerBlockPos = mc.player.blockPosition();
-      double maxReachDistance = mc.player.blockInteractionRange();
-      int reach = (int)Math.ceil(maxReachDistance);
-      ArrayList<BlockPos> possible = new ArrayList<>();
-
-      for (int x = -reach; x <= reach; ++x) {
-         for (int y = -reach; y <= reach; ++y) {
-            for (int z = -reach; z <= reach; ++z) {
-               BlockPos currentPos = playerBlockPos.offset(x, y, z);
-               FluidState fluidState = world.getFluidState(currentPos);
-               if (!fluidState.isSource() || fluidState.getType() != Fluids.WATER) {
-                  continue;
-               }
-
-               possible.add(currentPos);
-            }
-         }
-      }
-
-      possible.removeIf(blockPos -> {
-         Rotation rotation = getLookAtWaterBlock(blockPos);
-         return !RayTraceUtils.didHitBlockFace(mc.player, rotation.getYaw(), rotation.getPitch(), blockPos, Direction.UP, false, blockState -> {
-            if (blockState.getBlock() instanceof LiquidBlock) {
-               return false;
-            }
-
-            return RayTraceUtils.isIgnoredBlock(blockState);
-         });
-      });
-      if (possible.isEmpty()) {
-         return null;
-      }
-
-      return possible.getFirst();
-   }
-
-   private boolean willTakeFallDamage() {
-      float safeDistance = this.minDistance.getCurrentValue();
-      if (mc.player.hasEffect(MobEffects.JUMP_BOOST)) {
-         MobEffectInstance effect = mc.player.getEffect(MobEffects.JUMP_BOOST);
-         if (effect != null) {
-            int jumpBoostLevel = effect.getAmplifier() + 1;
-            safeDistance += (float)jumpBoostLevel;
-         }
-      }
-
-      return mc.player.fallDistance > (double)safeDistance;
    }
 
    private void selectSlot(int slot) {
@@ -579,7 +393,6 @@ public class AutoMLG extends Module {
       }
    }
 
-   record PlaceData(BlockPos pos, AABB bb, AtomicBoolean pitchOnly) {
+   private record Entry(BlockPos position, AABB bounds) {
    }
 }
-

@@ -1,7 +1,5 @@
 #include "manual_map.h"
-
-#include "inject_support.h"
-#include "loader_settings.h"
+#include "syscalls.h"
 
 #include <psapi.h>
 #include <tlhelp32.h>
@@ -14,6 +12,22 @@
 namespace loader {
 
 namespace {
+
+// Direct-syscall handles for remote memory ops. Initialized once on first
+// inject; falls back to the WinAPI path if syscall stubs cannot be built
+// (e.g. an exotic ntdll layout).
+sys::NtFuncs g_nt;
+bool g_nt_ready = false;
+
+sys::NtFuncs& nt() {
+    if (!g_nt_ready) {
+        g_nt_ready = sys::init(g_nt);
+        if (!g_nt_ready) {
+            OutputDebugStringW(L"Tenacity: syscall layer unavailable, using WinAPI");
+        }
+    }
+    return g_nt;
+}
 
 std::wstring fmt_err(const wchar_t* where, DWORD err) {
     wchar_t msg[256] = {0};
@@ -30,35 +44,94 @@ const IMAGE_NT_HEADERS* nt_of(const void* base) {
             static_cast<const BYTE*>(base) + dos->e_lfanew);
 }
 
+// Remote memory helpers. Each one prefers the direct syscall (bypasses
+// ntdll hooks) and falls back to the WinAPI equivalent when unavailable.
+LPVOID remote_alloc(HANDLE process, SIZE_T size, ULONG protect) {
+    auto& f = nt();
+    if (f.NtAllocateVirtualMemory) {
+        PVOID base = nullptr;
+        SIZE_T region = size;
+        NTSTATUS st = f.NtAllocateVirtualMemory(process, &base, 0, &region,
+                                                MEM_COMMIT | MEM_RESERVE, protect);
+        return NT_SUCCESS(st) ? base : nullptr;
+    }
+    return VirtualAllocEx(process, nullptr, size,
+                          MEM_COMMIT | MEM_RESERVE, protect);
+}
+
+void remote_free(HANDLE process, LPVOID base) {
+    auto& f = nt();
+    if (f.NtFreeVirtualMemory) {
+        PVOID addr = base;
+        SIZE_T region = 0;
+        f.NtFreeVirtualMemory(process, &addr, &region, MEM_RELEASE);
+        return;
+    }
+    VirtualFreeEx(process, base, 0, MEM_RELEASE);
+}
+
+bool remote_write(HANDLE process, LPVOID dst, const void* src, SIZE_T size) {
+    auto& f = nt();
+    if (f.NtWriteVirtualMemory) {
+        SIZE_T written = 0;
+        NTSTATUS st = f.NtWriteVirtualMemory(process, dst, (PVOID)src, size, &written);
+        return NT_SUCCESS(st) && written == size;
+    }
+    SIZE_T written = 0;
+    return WriteProcessMemory(process, dst, src, size, &written) && written == size;
+}
+
+bool remote_protect(HANDLE process, LPVOID base, SIZE_T size, ULONG protect) {
+    auto& f = nt();
+    if (f.NtProtectVirtualMemory) {
+        PVOID addr = base;
+        SIZE_T region = size;
+        ULONG old = 0;
+        NTSTATUS st = f.NtProtectVirtualMemory(process, &addr, &region, protect, &old);
+        return NT_SUCCESS(st);
+    }
+    DWORD old = 0;
+    return VirtualProtectEx(process, base, size, protect, &old) != FALSE;
+}
+
+HANDLE remote_thread(HANDLE process, LPTHREAD_START_ROUTINE start, LPVOID arg) {
+    auto& f = nt();
+    if (f.NtCreateThreadEx) {
+        HANDLE thread = nullptr;
+        NTSTATUS st = f.NtCreateThreadEx(&thread, THREAD_ALL_ACCESS, nullptr,
+                                         process, start, arg, 0, 0, 0, 0, nullptr);
+        return NT_SUCCESS(st) ? thread : nullptr;
+    }
+    return CreateRemoteThread(process, nullptr, 0, start, arg, 0, nullptr);
+}
+
 // Run LoadLibraryW(name) inside the target process and return the resulting
 // HMODULE seen by that process, or nullptr on failure.
-HMODULE remote_load_library(HANDLE process, DWORD pid, const wchar_t* dll_name) {
+HMODULE remote_load_library(HANDLE process, const wchar_t* dll_name) {
     SIZE_T sz = (std::wcslen(dll_name) + 1) * sizeof(wchar_t);
-    LPVOID arg = VirtualAllocEx(process, nullptr, sz,
-            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    LPVOID arg = remote_alloc(process, sz, PAGE_READWRITE);
     if (!arg) return nullptr;
-    SIZE_T written = 0;
-    if (!WriteProcessMemory(process, arg, dll_name, sz, &written) || written != sz) {
-        VirtualFreeEx(process, arg, 0, MEM_RELEASE);
+    if (!remote_write(process, arg, dll_name, sz)) {
+        remote_free(process, arg);
         return nullptr;
     }
-    auto load_lib = reinterpret_cast<void*>(GetProcAddress(
+    auto load_lib = reinterpret_cast<LPTHREAD_START_ROUTINE>(GetProcAddress(
             GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"));
-
-    // Not a bare CreateRemoteThread: see inject_support.h. A machine that blocks
-    // remote thread creation still has to be able to pull in a dependency, or
-    // the whole manual map fails on it.
-    DWORD exit_code = 0, thread_err = 0;
-    const bool ran = remote_call(process, pid, load_lib,
-                                 reinterpret_cast<void*>(arg), 10000,
-                                 &exit_code, &thread_err);
-    VirtualFreeEx(process, arg, 0, MEM_RELEASE);
-    if (!ran) return nullptr;
+    HANDLE thread = remote_thread(process, load_lib, arg);
+    if (!thread) {
+        remote_free(process, arg);
+        return nullptr;
+    }
+    WaitForSingleObject(thread, 10000);
+    DWORD ret = 0;
+    GetExitCodeThread(thread, &ret);
+    CloseHandle(thread);
+    remote_free(process, arg);
     // On x64 GetExitCodeThread returns a DWORD which truncates HMODULE, but
     // ASLR keeps HMODULEs within 32 bits for almost every module on Windows,
     // so this works in practice. The remote_module enumerator below is the
     // fallback if the truncation ever bites us.
-    return reinterpret_cast<HMODULE>(static_cast<ULONG_PTR>(exit_code));
+    return reinterpret_cast<HMODULE>(static_cast<ULONG_PTR>(ret));
 }
 
 HMODULE find_remote_module(HANDLE process, const wchar_t* name) {
@@ -103,7 +176,7 @@ void apply_relocations(BYTE* image, const IMAGE_NT_HEADERS* nt, ULONGLONG delta)
     }
 }
 
-bool resolve_imports(HANDLE process, DWORD pid, BYTE* local_image,
+bool resolve_imports(HANDLE process, BYTE* local_image,
                      const IMAGE_NT_HEADERS* nt, std::wstring& err) {
     const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (dir.Size == 0) return true;
@@ -116,7 +189,7 @@ bool resolve_imports(HANDLE process, DWORD pid, BYTE* local_image,
 
         HMODULE remote_mod = find_remote_module(process, dll_name_w);
         if (!remote_mod) {
-            remote_mod = remote_load_library(process, pid, dll_name_w);
+            remote_mod = remote_load_library(process, dll_name_w);
             if (!remote_mod) remote_mod = find_remote_module(process, dll_name_w);
         }
         if (!remote_mod) {
@@ -154,25 +227,10 @@ bool resolve_imports(HANDLE process, DWORD pid, BYTE* local_image,
                 local_fn = GetProcAddress(local_mod, by_name->Name);
             }
             if (local_fn) {
-                HMODULE owner = nullptr;
-                HMODULE owner_remote = nullptr;
-                wchar_t owner_name[MAX_PATH] = {0};
-                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                       reinterpret_cast<LPCWSTR>(local_fn), &owner) &&
-                    owner &&
-                    GetModuleBaseNameW(GetCurrentProcess(), owner, owner_name, MAX_PATH)) {
-                    owner_remote = find_remote_module(process, owner_name);
-                }
-                if (owner_remote && owner) {
-                    iat->u1.Function = reinterpret_cast<ULONGLONG>(owner_remote) +
-                            (reinterpret_cast<ULONGLONG>(local_fn) -
-                             reinterpret_cast<ULONGLONG>(owner));
-                } else {
-                    iat->u1.Function = reinterpret_cast<ULONGLONG>(remote_mod) +
-                            (reinterpret_cast<ULONGLONG>(local_fn) -
-                             reinterpret_cast<ULONGLONG>(local_mod));
-                }
+                ULONGLONG remote_fn = reinterpret_cast<ULONGLONG>(remote_mod) +
+                        (reinterpret_cast<ULONGLONG>(local_fn) -
+                         reinterpret_cast<ULONGLONG>(local_mod));
+                iat->u1.Function = remote_fn;
             }
             ++thunk;
             ++iat;
@@ -208,31 +266,14 @@ std::wstring inject_in_memory(DWORD pid, const void* dll_bytes, size_t dll_size)
         return L"DLL is not x64 (only AMD64 supported)";
     }
 
-    // Elevation first: everything below needs to open the game process, and on a
-    // machine where the launcher ran elevated this is the difference between
-    // "access denied" and working.
-    enable_debug_privilege();
-
     HANDLE process = OpenProcess(
             PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
             PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
             FALSE, pid);
-    if (!process) return explain_win32(L"OpenProcess", GetLastError());
-
-    // Bitness gate. The payload is x64, and a 32-bit JVM can never run it - the
-    // old message ("DLL is not x64") was being produced for the DLL, which sent
-    // users looking at the wrong thing. Name the actual culprit.
-    bool target_x86 = false;
-    if (target_bitness(process, target_x86) && target_x86) {
-        CloseHandle(process);
-        return L"Target is a 32-bit Java process. This build only ships an x64 "
-               L"payload, so it cannot map into it. Install 64-bit Java (or point "
-               L"the launcher at a 64-bit runtime) and restart the game.";
-    }
+    if (!process) return fmt_err(L"OpenProcess", GetLastError());
 
     SIZE_T image_size = nt->OptionalHeader.SizeOfImage;
-    LPVOID remote_image = VirtualAllocEx(process, nullptr, image_size,
-            MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    LPVOID remote_image = remote_alloc(process, image_size, PAGE_EXECUTE_READWRITE);
     if (!remote_image) {
         DWORD err = GetLastError();
         CloseHandle(process);
@@ -259,17 +300,15 @@ std::wstring inject_in_memory(DWORD pid, const void* dll_bytes, size_t dll_size)
     apply_relocations(local_image.data(), nt, delta);
 
     std::wstring imp_err;
-    if (!resolve_imports(process, pid, local_image.data(), nt, imp_err)) {
-        VirtualFreeEx(process, remote_image, 0, MEM_RELEASE);
+    if (!resolve_imports(process, local_image.data(), nt, imp_err)) {
+        remote_free(process, remote_image);
         CloseHandle(process);
         return imp_err;
     }
 
-    SIZE_T written = 0;
-    if (!WriteProcessMemory(process, remote_image, local_image.data(),
-                            image_size, &written) || written != image_size) {
+    if (!remote_write(process, remote_image, local_image.data(), image_size)) {
         DWORD err = GetLastError();
-        VirtualFreeEx(process, remote_image, 0, MEM_RELEASE);
+        remote_free(process, remote_image);
         CloseHandle(process);
         return fmt_err(L"WriteProcessMemory (image)", err);
     }
@@ -279,10 +318,9 @@ std::wstring inject_in_memory(DWORD pid, const void* dll_bytes, size_t dll_size)
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sect) {
         if (sect->Misc.VirtualSize == 0) continue;
         DWORD prot = section_protection(sect->Characteristics);
-        DWORD old = 0;
-        VirtualProtectEx(process,
+        remote_protect(process,
                 static_cast<BYTE*>(remote_image) + sect->VirtualAddress,
-                sect->Misc.VirtualSize, prot, &old);
+                sect->Misc.VirtualSize, prot);
     }
 
     // CreateRemoteThread can only deliver one pointer-sized arg, so we drop a
@@ -306,35 +344,34 @@ std::wstring inject_in_memory(DWORD pid, const void* dll_bytes, size_t dll_size)
     std::memcpy(shellcode + 2, &hmod, sizeof hmod);
     std::memcpy(shellcode + 20, &entry, sizeof entry);
 
-    LPVOID remote_sc = VirtualAllocEx(process, nullptr, sizeof shellcode,
-            MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    LPVOID remote_sc = remote_alloc(process, sizeof shellcode, PAGE_EXECUTE_READWRITE);
     if (!remote_sc) {
         DWORD err = GetLastError();
-        VirtualFreeEx(process, remote_image, 0, MEM_RELEASE);
+        remote_free(process, remote_image);
         CloseHandle(process);
         return fmt_err(L"VirtualAllocEx (shellcode)", err);
     }
-    if (!WriteProcessMemory(process, remote_sc, shellcode, sizeof shellcode, &written)
-            || written != sizeof shellcode) {
+    if (!remote_write(process, remote_sc, shellcode, sizeof shellcode)) {
         DWORD err = GetLastError();
-        VirtualFreeEx(process, remote_sc, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_image, 0, MEM_RELEASE);
+        remote_free(process, remote_sc);
+        remote_free(process, remote_image);
         CloseHandle(process);
         return fmt_err(L"WriteProcessMemory (shellcode)", err);
     }
 
-    // Not a bare CreateRemoteThread: an AV that blocks remote thread creation
-    // rejects that call while the same request through ntdll, or through an APC
-    // on an existing thread, still goes through. See inject_support.h.
-    DWORD exit_code = 0, thread_err = 0;
-    if (!remote_call(process, pid, remote_sc, nullptr, 30000, &exit_code, &thread_err)) {
-        VirtualFreeEx(process, remote_sc, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_image, 0, MEM_RELEASE);
+    HANDLE thread = remote_thread(process,
+            reinterpret_cast<LPTHREAD_START_ROUTINE>(remote_sc), nullptr);
+    if (!thread) {
+        DWORD err = GetLastError();
+        remote_free(process, remote_sc);
+        remote_free(process, remote_image);
         CloseHandle(process);
-        return explain_win32(L"CreateRemoteThread", thread_err);
+        return fmt_err(L"CreateRemoteThread", err);
     }
+    WaitForSingleObject(thread, 30000);
+    CloseHandle(thread);
 
-    VirtualFreeEx(process, remote_sc, 0, MEM_RELEASE);
+    remote_free(process, remote_sc);
     // Leave remote_image allocated - the DLL stays mapped in the target's
     // address space for the lifetime of the process.
     CloseHandle(process);
