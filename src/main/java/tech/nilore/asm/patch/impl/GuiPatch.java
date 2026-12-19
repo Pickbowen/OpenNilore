@@ -19,6 +19,7 @@ import tech.nilore.asm.patch.runtime.Invocation;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventRenderScoreboard;
 import tech.nilore.events.impl.EventSetTitle;
+import tech.nilore.modules.impl.render.Hotbar;
 import tech.nilore.modules.impl.render.NoRender;
 import tech.nilore.modules.impl.render.Scoreboard;
 
@@ -162,6 +163,194 @@ public final class GuiPatch {
         NoRender noRender = (NoRender) Nilore.getInstance().getModuleManager().getModule(NoRender.class);
         if (noRender.isEnabled() && noRender.disableEffects.getCurrentValue()) {
             callbackInfo.cancel();
+        }
+    }
+
+    @Inject(
+            method = "renderItemHotbar",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onRenderItemHotbar(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                          CallbackInfo callbackInfo) {
+        if (Nilore.getInstance() == null) {
+            return;
+        }
+        Hotbar hotbar = (Hotbar) Nilore.getInstance().getModuleManager().getModule(Hotbar.class);
+        if (hotbar != null && hotbar.isCustomHotbarEnabled()) {
+            callbackInfo.cancel();
+        }
+    }
+
+    @Inject(
+            method = "renderSelectedItemName",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;I)V",
+            at = @At(At.Type.HEAD)
+    )
+    public static void onRenderSelectedItemNameHead(Gui gui, GuiGraphics graphics, int yShift,
+                                                     CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(
+            method = "renderSelectedItemName",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;I)V",
+            at = @At(At.Type.TAIL)
+    )
+    public static void onRenderSelectedItemNameTail(Gui gui, GuiGraphics graphics, int yShift,
+                                                     CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    private static boolean vanillaInfoShouldFollowHotbar() {
+        if (Nilore.getInstance() == null) {
+            return false;
+        }
+        Hotbar hotbar = (Hotbar) Nilore.getInstance().getModuleManager().getModule(Hotbar.class);
+        return hotbar != null && hotbar.isCustomHotbarEnabled();
+    }
+
+    private static void pushVanillaInfoTransform(GuiGraphics graphics) {
+        Hotbar hotbar = (Hotbar) Nilore.getInstance().getModuleManager().getModule(Hotbar.class);
+        var pose = graphics.pose();
+        pose.pushMatrix();
+        float scale = hotbar.getScaleValue();
+        float width = mcWidth();
+        float height = mcHeight();
+        pose.translate(width * 0.5F + hotbar.getXOffsetValue(), height + hotbar.getYOffsetValue());
+        pose.scale(scale, scale);
+        pose.translate(-width * 0.5F, -height);
+    }
+
+    private static float mcWidth() {
+        return net.minecraft.client.Minecraft.getInstance().getWindow().getGuiScaledWidth();
+    }
+
+    private static float mcHeight() {
+        return net.minecraft.client.Minecraft.getInstance().getWindow().getGuiScaledHeight();
+    }
+
+    private static void popVanillaInfoTransform(GuiGraphics graphics) {
+        graphics.pose().popMatrix();
+    }
+
+    @Inject(method = "renderHealthLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.HEAD))
+    public static void onHealthHead(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderHealthLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.TAIL))
+    public static void onHealthTail(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderArmorLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.HEAD))
+    public static void onArmorHead(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderArmorLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.TAIL))
+    public static void onArmorTail(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderFoodLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.HEAD))
+    public static void onFoodHead(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderFoodLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.TAIL))
+    public static void onFoodTail(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderAirLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.HEAD))
+    public static void onAirHead(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderAirLevel", desc = "(Lnet/minecraft/client/gui/GuiGraphics;)V", at = @At(At.Type.TAIL))
+    public static void onAirTail(Gui gui, GuiGraphics graphics, CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderContextualInfoBarBackground",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.HEAD))
+    public static void onContextualBackgroundHead(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                                   CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderContextualInfoBarBackground",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.TAIL))
+    public static void onContextualBackgroundTail(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                                   CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderContextualInfoBar",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.HEAD))
+    public static void onContextualBarHead(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                            CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderContextualInfoBar",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.TAIL))
+    public static void onContextualBarTail(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                            CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderExperienceLevel",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.HEAD))
+    public static void onExperienceLevelHead(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                              CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            pushVanillaInfoTransform(graphics);
+        }
+    }
+
+    @Inject(method = "renderExperienceLevel",
+            desc = "(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At(At.Type.TAIL))
+    public static void onExperienceLevelTail(Gui gui, GuiGraphics graphics, DeltaTracker deltaTracker,
+                                              CallbackInfo callbackInfo) {
+        if (vanillaInfoShouldFollowHotbar()) {
+            popVanillaInfoTransform(graphics);
         }
     }
 }

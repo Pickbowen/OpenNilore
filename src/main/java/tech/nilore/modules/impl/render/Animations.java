@@ -205,6 +205,11 @@ public class Animations extends Module {
          return false;
       }
 
+      WeaponModel weaponModel = (WeaponModel) Nilore.getInstance().getModuleManager().getModule(WeaponModel.class);
+      if (weaponModel != null && weaponModel.isFirstPersonReplacing()) {
+         return false;
+      }
+
       if (!InventoryUtils.isSword(player.getMainHandItem())) {
          return false;
       }
