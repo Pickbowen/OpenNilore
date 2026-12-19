@@ -11,7 +11,6 @@ import tech.nilore.asm.patch.annotation.Inject;
 import tech.nilore.asm.patch.annotation.Patch;
 import tech.nilore.asm.patch.runtime.CallbackInfo;
 import tech.nilore.events.impl.EventMoveInput;
-import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.utils.MoveUtils;
 import tech.nilore.utils.rotation.MoveFixMode;
 import tech.nilore.utils.rotation.RotationManager;
@@ -42,8 +41,7 @@ public final class KeyboardInputPatch {
         boolean right = mc.options.keyRight.isDown();
         boolean jump = mc.options.keyJump.isDown();
         boolean sneak = mc.options.keyShift.isDown();
-        boolean sprintStopped = Aura.sprintStopTicks > 0;
-        boolean sprint = mc.options.keySprint.isDown() && !sprintStopped;
+        boolean sprint = mc.options.keySprint.isDown();
 
         float forward = movementMultiplier(up, down);
         float strafe = movementMultiplier(left, right);
@@ -74,7 +72,7 @@ public final class KeyboardInputPatch {
                 strafe < 0.0F,
                 event.isJump(),
                 event.isSneak(),
-                event.isSprint() && !sprintStopped));
+                event.isSprint()));
 
         Vec2 movement = new Vec2(strafe, forward);
         if (movement.lengthSquared() > 1.0F) {
