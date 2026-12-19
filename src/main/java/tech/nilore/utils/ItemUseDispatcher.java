@@ -23,7 +23,7 @@ import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.utils.rotation.RotationManager;
 
 /**
- * Replacement body for {@code Minecraft.startUseItem}.
+ * Replacement body for {@code Minecraft.startUseItem}, mirroring the Southside reference.
  *
  * <p>Two things differ from vanilla, and both exist to keep the server's view of one tick
  * self-consistent:</p>

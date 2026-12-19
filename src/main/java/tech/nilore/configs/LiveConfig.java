@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tech.nilore.Nilore;
-import tech.nilore.exceptions.NoSuchModuleException;
 import tech.nilore.modules.Module;
 import tech.nilore.values.HasValue;
 import tech.nilore.values.Value;
@@ -78,8 +77,6 @@ public final class LiveConfig {
                     }
                     module.setKey(Integer.parseInt(parts[1].trim()));
                     module.setEnabled(Boolean.parseBoolean(parts[2].trim()));
-                } catch (NoSuchModuleException ignored) {
-                    // Drop persisted state for modules that no longer exist.
                 } catch (RuntimeException e) {
                     LOGGER.error("Failed to read line {}!", line, e);
                 }

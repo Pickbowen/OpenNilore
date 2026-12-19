@@ -10,6 +10,7 @@ uniform int Samples;
 in vec2 uv;
 out vec4 fragColor;
 
+// NeoRaven's periodic value noise. Each octave has its own wrapped origin.
 vec4 permute(vec4 p) {
     return mod((p * 17.0 + 23.0) * p, 289.0);
 }

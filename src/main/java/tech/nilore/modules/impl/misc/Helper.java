@@ -132,7 +132,7 @@ public class Helper extends Module {
          if (this.action != Action.NONE) {
             this.abortAction(0);
          }
-         this.rotation = null;
+
          return;
       }
 
@@ -851,7 +851,7 @@ public class Helper extends Module {
 
    private boolean shouldYieldToAutoMLG() {
       AutoMLG autoMLG = (AutoMLG)Nilore.getInstance().getModuleManager().getModule(AutoMLG.class);
-      return autoMLG != null && autoMLG.isEnabled() && (autoMLG.isValidEx() || autoMLG.rotation);
+      return autoMLG != null && autoMLG.isEnabled() && autoMLG.rotation;
    }
 
    private void tickCooldowns() {

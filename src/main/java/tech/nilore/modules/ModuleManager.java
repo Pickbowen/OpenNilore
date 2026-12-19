@@ -29,7 +29,6 @@ import tech.nilore.modules.impl.render.EffectDisplay;
 import tech.nilore.modules.impl.render.FullBright;
 import tech.nilore.modules.impl.render.Glow;
 import tech.nilore.modules.impl.render.HUD;
-import tech.nilore.modules.impl.render.Hotbar;
 import tech.nilore.modules.impl.render.ItemTags;
 import tech.nilore.modules.impl.render.MotionBlur;
 import tech.nilore.modules.impl.render.NameProtect;
@@ -44,7 +43,6 @@ import tech.nilore.modules.impl.render.TargetHud;
 import tech.nilore.modules.impl.render.TimeChanger;
 import tech.nilore.modules.impl.render.ViewClip;
 import tech.nilore.modules.impl.render.Watermark;
-import tech.nilore.modules.impl.render.WeaponModel;
 import tech.nilore.modules.impl.render.visuals.Aurora;
 import tech.nilore.modules.impl.render.visuals.EntityLightsModule;
 import tech.nilore.modules.impl.render.visuals.EntityTrails;
@@ -93,9 +91,9 @@ public class ModuleManager {
          new EntityLightsModule(),
          new Motes(),
          new EntityTrails(),
-         new HandOrbits(),
          new RealisticRain(),
          new Aurora(),
+         new HandOrbits(),
          new PearlPrediction(),
          new GhostHand(),
          new HUD(),
@@ -145,9 +143,7 @@ public class ModuleManager {
          new Helper(),
          new NoFall(),
          new TargetHud(),
-         new Watermark(),
-         new Hotbar(),
-         new WeaponModel()
+         new Watermark()
       );
    }
 

@@ -12,7 +12,6 @@ import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.modules.impl.combat.Velocity;
-import tech.nilore.modules.impl.misc.Helper;
 import tech.nilore.utils.MovementUtils;
 import tech.nilore.utils.RayTraceUtils;
 import tech.nilore.utils.rotation.Rotation;
@@ -150,13 +149,6 @@ public class AutoMLG extends Module {
       }
       if (mc.player.isCreative() || mc.player.isUsingItem() || mc.screen != null) {
          return;
-      }
-
-      if (!this.isValidEx()) {
-         Helper helper = (Helper)Nilore.getInstance().getModuleManager().getModule(Helper.class);
-         if (helper != null && helper.isEnabled() && helper.isBusy()) {
-            return;
-         }
       }
 
       if (this.isValidEx()) {
