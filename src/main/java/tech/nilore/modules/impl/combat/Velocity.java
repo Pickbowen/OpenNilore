@@ -50,6 +50,14 @@ public class Velocity extends Module {
    public final BooleanValue showDelayHud = ValueBuilder.create(this, "Delay HUD").setDefaultBooleanValue(false).build().getBooleanValue();
    public final BooleanValue fireballCooldown = ValueBuilder.create(this, "Fireball Cooldown").setDefaultBooleanValue(true).build().getBooleanValue();
    public final BooleanValue delay = ValueBuilder.create(this, "Delay").setDefaultBooleanValue(true).build().getBooleanValue();
+   public final FloatValue maxDelay = ValueBuilder.create(this, "Max Delay")
+      .setDefaultFloatValue(40.0F)
+      .setFloatStep(1.0F)
+      .setMinFloatValue(5.0F)
+      .setMaxFloatValue(40.0F)
+      .setVisibility(this.delay::getCurrentValue)
+      .build()
+      .getFloatValue();
    public final BooleanValue waitForGround = ValueBuilder.create(this, "Delay Till Ground").setDefaultBooleanValue(false).build().getBooleanValue();
    public final FloatValue targetHorizontalSpeed = ValueBuilder.create(this, "Target Motion")
       .setDefaultFloatValue(0.15F)
@@ -77,12 +85,18 @@ public class Velocity extends Module {
 
    @Override
    public void onEnable() {
+      this.syncMaxDelay();
       this.performActionAlt();
    }
 
    @Override
    public void onDisable() {
       this.performActionAlt();
+      ServerPacketManager.setHoldTimeoutTicks(40);
+   }
+
+   private void syncMaxDelay() {
+      ServerPacketManager.setHoldTimeoutTicks(Math.round(this.maxDelay.getCurrentValue()));
    }
 
    private void performActionAlt() {
@@ -118,6 +132,18 @@ public class Velocity extends Module {
 
    @EventTarget
    public void onClientTick(EventClientTick event) {
+      this.syncMaxDelay();
+      if (activeValue && !ServerPacketManager.active) {
+         this.performActionAlt();
+      }
+
+      if (activeValue
+         && ServerPacketManager.active
+         && mc.player != null
+         && mc.player.horizontalCollision) {
+         this.performActionAlt();
+      }
+
       if (this.fireballCooldownTicks <= 0 && mc.player != null && mc.level != null) {
          if (activeValue && this.delay.getCurrentValue() && ServerPacketManager.active && this.isValidEx()) {
             Entity entity = this.getEntity();

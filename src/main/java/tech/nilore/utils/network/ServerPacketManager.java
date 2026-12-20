@@ -15,7 +15,8 @@ import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 public final class ServerPacketManager {
    private static final Minecraft mc = Minecraft.getInstance();
    private static final long DEFAULT_LONG = -1337L;
-   private static final int HOLD_TIMEOUT_TICKS = 40;
+   private static final int DEFAULT_HOLD_TIMEOUT_TICKS = 40;
+   private static int holdTimeoutTicks = DEFAULT_HOLD_TIMEOUT_TICKS;
 
    public static volatile boolean active;
    public static final LinkedBlockingQueue<Object> packets = new LinkedBlockingQueue<>();
@@ -43,7 +44,7 @@ public final class ServerPacketManager {
       }
 
       count++;
-      if (++holdTicks > HOLD_TIMEOUT_TICKS) {
+      if (++holdTicks >= holdTimeoutTicks) {
          holdTicks = 0;
          setActive(false);
       }
@@ -80,6 +81,10 @@ public final class ServerPacketManager {
 
    public static void setCountValue(int value) {
       countValue = value;
+   }
+
+   public static void setHoldTimeoutTicks(int ticks) {
+      holdTimeoutTicks = Math.max(1, Math.min(DEFAULT_HOLD_TIMEOUT_TICKS, ticks));
    }
 
    public static void clear() {

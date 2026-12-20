@@ -433,9 +433,6 @@ public class Aura extends Module {
    public void onClientTick(EventClientTick event) {
       if (sprintStopTicks > 0) {
          sprintStopTicks--;
-         if (sprintStopTicks == 0 && this.keepSprint.getCurrentValue() && mc.options != null) {
-            mc.options.keySprint.setDown(true);
-         }
       }
 
       if (mc == null || mc.player == null || mc.level == null) {
