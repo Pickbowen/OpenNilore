@@ -464,11 +464,12 @@ public class Scaffold extends Module {
    }
 
    private Rotation getBRot(boolean forceRotation) {
-      // Seed with the angle applied on the previous tick. Re-reading an acknowledgement-derived angle
-      // here makes the candidate jump between sides whenever a movement packet advances that baseline.
-      Rotation anchor = this.getSteeringAnchor();
-      float baseYaw = anchor.getYaw();
-      float basePitch = anchor.getPitch();
+      // Seeded with the angle the server currently holds, exactly like the reference: the candidate is
+      // the smallest deviation from that angle, so the packet stays continuous instead of jumping from
+      // the local view to the block face.
+      Rotation server = this.getServerRotation();
+      float baseYaw = server.getYaw();
+      float basePitch = server.getPitch();
       Rotation rotation = this.blockData != null
          ? FaceSolver.computeRotation(this.blockData.pos(), this.blockData.facing(), baseYaw, basePitch)
          : null;
@@ -541,11 +542,18 @@ public class Scaffold extends Module {
       if (this.lastRotation != null
          && this.blockData != null
          && RayTraceUtils.didHitBlockFace(mc.player, this.lastRotation.getYaw(), this.lastRotation.getPitch(), this.blockData.pos(), this.blockData.facing(), true)) {
-         return new Rotation(this.lastRotation.getYaw(), this.lastRotation.getPitch());
+         return this.lastRotation;
+      } else if (this.blockData != null
+         && !this.alwaysUpdateRot.getCurrentValue()
+         && this.offGroundTicks >= this.rotTick.getCurrentValue()
+         && !RayTraceUtils.didHitBlockFace(mc.player, rotation.getYaw(), rotation.getPitch(), this.blockData.pos(), this.blockData.facing(), true)
+         && this.offGroundTicks >= this.rotTick.getCurrentValue()) {
+         this.lastRotation.setYaw(this.lastRotation.getYaw() + (float)Math.random());
+         return this.lastRotation;
+      } else {
+         this.lastRotation = rotation;
+         return rotation;
       }
-
-      this.lastRotation = new Rotation(rotation.getYaw(), rotation.getPitch());
-      return rotation;
    }
 
    private void place() {
@@ -606,7 +614,6 @@ public class Scaffold extends Module {
       if (result == InteractionResult.SUCCESS) {
          this.placeCount++;
          this.lastPlacePosition = this.blockData.pos().relative(this.blockData.facing());
-         this.lastRotation = null;
          if (this.lastPitchDiff > 0.0) {
             this.lastPlacePitchDiff = this.lastPitchDiff;
          }
@@ -700,91 +707,6 @@ public class Scaffold extends Module {
       // made the baseline drift away from the player's view and every placement chased it.
       Rotation sent = RotationManager.getServerRotation();
       return sent == null ? new Rotation(mc.player.getYRot(), mc.player.getXRot()) : sent;
-   }
-
-   private Rotation getSteeringAnchor() {
-      Rotation previous = RotationManager.getPrevRotation();
-      if (previous != null && Float.isFinite(previous.getYaw()) && Float.isFinite(previous.getPitch())) {
-         return previous;
-      }
-
-      return new Rotation(mc.player.getYRot(), mc.player.getXRot());
-   }
-
-   /**
-    * Sensitivity belongs to the movement made this tick. Rounding the absolute angle instead made
-    * negative angles and tiny increments alternate around the target.
-    */
-   private Rotation quantizeRotationStep(Rotation anchor, Rotation target, float sensitivity) {
-      float f = sensitivity * 0.6F + 0.2F;
-      float grid = f * f * f * 1.2F;
-      float yawDelta = Mth.wrapDegrees(target.getYaw() - anchor.getYaw());
-      float pitchDelta = target.getPitch() - anchor.getPitch();
-      float yawStep = quantizeDelta(yawDelta, grid);
-      float pitchStep = quantizeDelta(pitchDelta, grid);
-      Rotation primary = quantizedRotation(anchor, yawStep, pitchStep);
-      if (this.blockData == null || this.hitsBlockFace(primary)) {
-         return primary;
-      }
-
-      // A quantized step can land just outside the face even though the unquantized solution hits.
-      // Try one more mouse grid toward the target (and independent yaw/pitch combinations) before
-      // giving up. This never changes the selected block face.
-      Rotation best = null;
-      double bestDistance = Double.MAX_VALUE;
-      float yawForward = yawStep + (Math.abs(yawDelta) > 1.0E-6F ? Math.copySign(grid, yawDelta) : 0.0F);
-      float pitchForward = pitchStep + (Math.abs(pitchDelta) > 1.0E-6F ? Math.copySign(grid, pitchDelta) : 0.0F);
-      float[] yawCandidates = {yawForward, yawStep};
-      float[] pitchCandidates = {pitchForward, pitchStep};
-      for (int yawIndex = 0; yawIndex < yawCandidates.length; yawIndex++) {
-         for (int pitchIndex = 0; pitchIndex < pitchCandidates.length; pitchIndex++) {
-            if (yawIndex == 1 && pitchIndex == 1) {
-               continue;
-            }
-
-            Rotation candidate = this.quantizedRotation(anchor, yawCandidates[yawIndex], pitchCandidates[pitchIndex]);
-            if (!this.hitsBlockFace(candidate)) {
-               continue;
-            }
-
-            double yawError = Math.abs(Mth.wrapDegrees(target.getYaw() - candidate.getYaw()));
-            double pitchError = Math.abs(target.getPitch() - candidate.getPitch());
-            double distance = yawError * yawError + pitchError * pitchError;
-            if (distance < bestDistance) {
-               bestDistance = distance;
-               best = candidate;
-            }
-         }
-      }
-
-      if (best != null) {
-         return best;
-      }
-
-      boolean almostThere = Math.abs(yawDelta) <= Math.max(grid * 2.0F, 0.05F)
-         && Math.abs(pitchDelta) <= Math.max(grid * 2.0F, 0.05F);
-      return almostThere ? new Rotation(anchor.getYaw(), anchor.getPitch()) : primary;
-   }
-
-   private Rotation quantizedRotation(Rotation anchor, float yawStep, float pitchStep) {
-      return new Rotation(
-         Mth.wrapDegrees(anchor.getYaw() + yawStep),
-         Mth.clamp(anchor.getPitch() + pitchStep, -90.0F, 90.0F)
-      );
-   }
-
-   private boolean hitsBlockFace(Rotation rotation) {
-      return this.blockData == null
-         || RayTraceUtils.didHitBlockFace(mc.player, rotation.getYaw(), rotation.getPitch(),
-            this.blockData.pos(), this.blockData.facing(), true);
-   }
-
-   private static float quantizeDelta(float delta, float grid) {
-      if (grid <= 0.0F || !Float.isFinite(grid) || Math.abs(delta) < grid) {
-         return 0.0F;
-      }
-
-      return delta - delta % grid;
    }
 
    /**
@@ -914,7 +836,6 @@ public class Scaffold extends Module {
          this.rotateCount = 0;
       }
 
-      Rotation steeringAnchor = this.getSteeringAnchor();
       Rotation targetRotation = this.getBRot(forceRotation);
       if (targetRotation == null) {
          this.rotateCount = 0;
@@ -938,16 +859,14 @@ public class Scaffold extends Module {
          }
       }
 
-      float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
-      this.rot = this.quantizeRotationStep(steeringAnchor, committed, sensitivity);
-      if (this.blockData != null) {
-         if (this.hitsBlockFace(this.rot)) {
-            this.lastRotation = new Rotation(this.rot.getYaw(), this.rot.getPitch());
-         } else {
-            this.rotateCount = 0;
-            MovementFreezeManager.performActionEx();
-         }
+      this.rot = committed;
+      if (this.blockData != null && !RayTraceUtils.didHitBlockFace(this.rot, this.blockData.pos(), this.blockData.facing(), true)) {
+         this.rotateCount = 0;
+         MovementFreezeManager.performActionEx();
       }
+
+      float sensitivity = ((Double)mc.options.sensitivity().get()).floatValue();
+      this.rot.fixedSensitivity(sensitivity);
 
       this.rots = new Vector2f(this.rot.getYaw(), this.rot.getPitch());
       RotationManager.requestRotationWithMoveFix(this.rot, PRIORITY_SCAFFOLD, tech.nilore.utils.rotation.MoveFixMode.Silent);
