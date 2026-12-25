@@ -46,17 +46,6 @@ public final class PlayerPatch {
     @WrapInvoke(
             method = "causeExtraKnockback",
             desc = "(Lnet/minecraft/world/entity/Entity;FLnet/minecraft/world/phys/Vec3;)V",
-            target = "net/minecraft/world/entity/player/Player/setDeltaMovement",
-            targetDesc = "(Lnet/minecraft/world/phys/Vec3;)V"
-    )
-    public static void onSetDeltaMovement(Player player, Entity target, float strength, Vec3 motion,
-                                          Invocation<Player, Void> invocation) throws Exception {
-        invocation.call();
-    }
-
-    @WrapInvoke(
-            method = "causeExtraKnockback",
-            desc = "(Lnet/minecraft/world/entity/Entity;FLnet/minecraft/world/phys/Vec3;)V",
             target = "net/minecraft/world/entity/player/Player/setSprinting",
             targetDesc = "(Z)V"
     )

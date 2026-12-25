@@ -87,6 +87,7 @@ import tech.nilore.values.impl.ModeValue;
 )
 public class Scaffold extends Module {
    private static final int PRIORITY_SCAFFOLD = 5;
+   private static final float MAX_ROTATION_STEP = 30.0F;
    private static final int MARK_SIDE_COLOR = 0x46FFFFFF;
    private static final int MARK_LINE_COLOR = 0x96FFFFFF;
 
@@ -244,8 +245,6 @@ public class Scaffold extends Module {
    private boolean serverRotationReady;
    private int onGroundTicks;
    private int offGroundTicks;
-   private double lastPitchDiff = Double.MIN_VALUE;
-   private double lastPlacePitchDiff = Double.MIN_VALUE;
 
    @Override
    public void onEnable() {
@@ -277,8 +276,6 @@ public class Scaffold extends Module {
       this.serverRotationReady = true;
       this.onGroundTicks = 0;
       this.offGroundTicks = 0;
-      this.lastPitchDiff = Double.MIN_VALUE;
-      this.lastPlacePitchDiff = Double.MIN_VALUE;
       super.onEnable();
    }
 
@@ -584,8 +581,8 @@ public class Scaffold extends Module {
          mc.player.getInventory().setSelectedSlot(this.blockSlot.slot());
       }
 
-      if (this.duplicateRotPlace.getCurrentValue() && this.lastPitchDiff > 2.0) {
-         if (Math.abs(this.lastPitchDiff - this.lastPlacePitchDiff) < 1.0E-4) {
+      if (this.duplicateRotPlace.getCurrentValue() && tech.nilore.utils.MovementUtils.value > 2.0) {
+         if (Math.abs(tech.nilore.utils.MovementUtils.value - tech.nilore.utils.MovementUtils.valueValue) < 1.0E-4) {
             return;
          }
       }
@@ -614,8 +611,8 @@ public class Scaffold extends Module {
       if (result == InteractionResult.SUCCESS) {
          this.placeCount++;
          this.lastPlacePosition = this.blockData.pos().relative(this.blockData.facing());
-         if (this.lastPitchDiff > 0.0) {
-            this.lastPlacePitchDiff = this.lastPitchDiff;
+         if (tech.nilore.utils.MovementUtils.value > 0.0) {
+            tech.nilore.utils.MovementUtils.valueValue = tech.nilore.utils.MovementUtils.value;
          }
 
          if (this.noSwing.getCurrentValue()) {
@@ -674,7 +671,6 @@ public class Scaffold extends Module {
          this.rotationAbuse(30.0F, RotationManager.getCurrentRotation().getYaw());
       }
 
-      this.lastPitchDiff = Math.abs(this.rots.getY() - this.getServerRotation().getPitch());
       this.place();
    }
 
@@ -707,6 +703,22 @@ public class Scaffold extends Module {
       // made the baseline drift away from the player's view and every placement chased it.
       Rotation sent = RotationManager.getServerRotation();
       return sent == null ? new Rotation(mc.player.getYRot(), mc.player.getXRot()) : sent;
+   }
+
+   private Rotation lerpRotation(Rotation target) {
+      if (target == null) {
+         return null;
+      }
+
+      Rotation current = RotationManager.getPrevRotation();
+      float currentYaw = current != null ? current.getYaw() : mc.player.getYRot();
+      float currentPitch = current != null ? current.getPitch() : mc.player.getXRot();
+      float yawStep = Mth.clamp(Mth.wrapDegrees(target.getYaw() - currentYaw), -MAX_ROTATION_STEP, MAX_ROTATION_STEP);
+      float pitchStep = Mth.clamp(target.getPitch() - currentPitch, -MAX_ROTATION_STEP, MAX_ROTATION_STEP);
+      return new Rotation(
+         Mth.wrapDegrees(currentYaw + yawStep),
+         Mth.clamp(currentPitch + pitchStep, -90.0F, 90.0F)
+      );
    }
 
    /**
@@ -836,7 +848,7 @@ public class Scaffold extends Module {
          this.rotateCount = 0;
       }
 
-      Rotation targetRotation = this.getBRot(forceRotation);
+      Rotation targetRotation = this.lerpRotation(this.getBRot(forceRotation));
       if (targetRotation == null) {
          this.rotateCount = 0;
          MovementFreezeManager.performActionEx();

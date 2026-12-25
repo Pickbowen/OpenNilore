@@ -20,9 +20,6 @@ public class Sprint extends Module {
          return;
       }
 
-      // The aura stops the sprint on purpose before a swing that has to crit (vanilla refuses to
-      // crit while sprinting). Re-pressing the key here would let aiStep restart it inside the same
-      // tick, so the head and tail state match and no STOP packet is emitted at all.
       if (Aura.sprintStopTicks > 0) {
          return;
       }

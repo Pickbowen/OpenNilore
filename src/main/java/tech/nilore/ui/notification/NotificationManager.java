@@ -18,7 +18,9 @@ import tech.nilore.utils.SmoothAnimationTimer;
 import tech.nilore.utils.renderer.Fonts;
 
 public class NotificationManager {
+   private static final String LIQUID = "Liquid";
    private static final String NAVEN = "Naven";
+   private static final float LIQUID_HEIGHT = LiquidNotificationRenderer.HEIGHT;
    private static final float NAVEN_SCALE = 0.35F;
    private static final float NAVEN_HEIGHT = 20.0F;
    private static final float AKARIN_HEIGHT = 29.0F;
@@ -64,7 +66,9 @@ public class NotificationManager {
          float x = notification.getPositionX();
          float y = notification.getPositionY();
          float alpha = notification.getAlpha();
-         if (NAVEN.equals(notification.getStyle())) {
+         if (LIQUID.equals(notification.getStyle())) {
+            renderLiquid(graphics, notification, hud, x, y, width, height, alpha);
+         } else if (NAVEN.equals(notification.getStyle())) {
             RenderUtils.drawRoundedRect(graphics, x, y, width, height, 5.0F, withAlpha(notification.getLevel().getColor(), alpha));
             float textHeight = (float)Fonts.harmony.getHeight(true, NAVEN_SCALE);
             drawText(graphics, notification.getMessage(), x + 6.0F, y + (height - textHeight) * 0.5F, NAVEN_SCALE, 0xFFFFFFFF, alpha);
@@ -80,10 +84,12 @@ public class NotificationManager {
          if (notification.getAlpha() <= 0.0F) {
             continue;
          }
+         boolean liquid = LIQUID.equals(notification.getStyle());
          boolean naven = NAVEN.equals(notification.getStyle());
          int maskColor = naven ? notification.getLevel().getColor() : 0xFF101722;
+         float maskRadius = liquid ? LIQUID_HEIGHT * 0.5F : naven ? 5.0F : 6.0F;
          RenderUtils.drawRoundedRect(event.getStack(), notification.getPositionX(), notification.getPositionY(),
-            cardWidth(notification), cardHeight(notification), naven ? 5.0F : 6.0F, withAlpha(maskColor, notification.getAlpha()));
+            cardWidth(notification), cardHeight(notification), maskRadius, withAlpha(maskColor, notification.getAlpha()));
       }
    }
 
@@ -114,6 +120,21 @@ public class NotificationManager {
          if (expired && !notification.isExiting()) {
             notification.setExiting(true);
             notification.setExitStartTime(now);
+         }
+         if (LIQUID.equals(notification.getStyle())) {
+            float show;
+            if (expired) {
+               show = 1.0F - exitEase(clamp((now - notification.getExitStartTime()) / 200.0F));
+            } else {
+               show = emphasized(clamp((now - notification.getEntranceTime()) / 300.0F));
+            }
+            notification.setAlpha(show);
+            notification.setPositionX(targetX + (1.0F - show) * 14.0F);
+            notification.setPositionY(notification.getPositionY() + (top - notification.getPositionY()) * (1.0F - (float)Math.exp(-18.0F * delta)));
+            if (expired && now - notification.getExitStartTime() >= 200L) {
+               this.notifications.remove(notification);
+            }
+            continue;
          }
          if (NAVEN.equals(notification.getStyle())) {
             SmoothAnimationTimer widthTimer = notification.getWidthTimer();
@@ -146,6 +167,59 @@ public class NotificationManager {
             this.notifications.remove(notification);
          }
       }
+   }
+
+   private void renderLiquid(GuiGraphics graphics, Notification notification, HUD hud, float x, float y,
+                             float width, float height, float alpha) {
+      long duration = hud == null ? 1200L : (long)hud.notificationDuration.getCurrentValue();
+      float elapsed = Math.max(0.0F, (float)(System.currentTimeMillis() - notification.getCreateTime()) / (float)Math.max(1L, duration));
+      float remaining = clamp(1.0F - elapsed);
+      float phase = (1.0F - remaining) * (float)duration * 0.0024F;
+      LiquidNotificationRenderer.render(graphics, x, y, width, height, alpha, remaining, phase,
+         0xFFE0E0E0, notification.getLevel(), notification.getMessage());
+   }
+
+   private static float emphasized(float t) {
+      return cubicBezier(t, 0.05, 0.7, 0.1, 1.0);
+   }
+
+   private static float exitEase(float t) {
+      return cubicBezier(t, 0.3, 0.0, 0.8, 0.15);
+   }
+
+   private static float cubicBezier(float t, double x1, double y1, double x2, double y2) {
+      if (t <= 0.0F) {
+         return 0.0F;
+      }
+      if (t >= 1.0F) {
+         return 1.0F;
+      }
+      double param = t;
+      double low = 0.0;
+      double high = 1.0;
+      for (int i = 0; i < 24; i++) {
+         double sample = bezierX(param, x1, x2);
+         if (Math.abs(sample - t) < 1.0E-6) {
+            break;
+         }
+         if (sample < t) {
+            low = param;
+         } else {
+            high = param;
+         }
+         param = (low + high) * 0.5;
+      }
+      return (float)bezierY(param, y1, y2);
+   }
+
+   private static double bezierX(double t, double x1, double x2) {
+      double inv = 1.0 - t;
+      return 3.0 * inv * inv * t * x1 + 3.0 * inv * t * t * x2 + t * t * t;
+   }
+
+   private static double bezierY(double t, double y1, double y2) {
+      double inv = 1.0 - t;
+      return 3.0 * inv * inv * t * y1 + 3.0 * inv * t * t * y2 + t * t * t;
    }
 
    private void renderAkarin(GuiGraphics graphics, Notification notification, HUD hud, float x, float y, float width, float height, float alpha) {
@@ -187,6 +261,9 @@ public class NotificationManager {
 
    private static float cardWidth(Notification notification) {
       String text = notification.getMessage() == null ? "" : notification.getMessage();
+      if (LIQUID.equals(notification.getStyle())) {
+         return LiquidNotificationRenderer.width(text);
+      }
       if (NAVEN.equals(notification.getStyle())) {
          return Fonts.harmony.getWidth(text, NAVEN_SCALE) + 12.0F;
       }
@@ -196,6 +273,9 @@ public class NotificationManager {
    }
 
    private static float cardHeight(Notification notification) {
+      if (LIQUID.equals(notification.getStyle())) {
+         return LIQUID_HEIGHT;
+      }
       return NAVEN.equals(notification.getStyle()) ? NAVEN_HEIGHT : AKARIN_HEIGHT;
    }
 

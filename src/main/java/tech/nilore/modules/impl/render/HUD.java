@@ -68,7 +68,7 @@ public class HUD extends Module {
       .getBooleanValue();
    public ModeValue notificationStyle = ValueBuilder.create(this, "Style")
       .setVisibility(this.notification::getCurrentValue)
-      .setModes("Akarin", "Naven")
+      .setModes("Akarin", "Naven", "Liquid")
       .setDefaultModeIndex(0)
       .build()
       .getModeValue();

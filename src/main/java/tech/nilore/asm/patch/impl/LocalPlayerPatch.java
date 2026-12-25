@@ -123,6 +123,7 @@ public final class LocalPlayerPatch {
             MovementUtils.countData++;
             MovementUtils.countRef = MovementUtils.countData;
         }
+        sendIsSprintingWithEvent(player);
         EventMotion pre = new EventMotion(EventType.PRE, player.getX(), player.getY(), player.getZ(),
                 player.getYRot(), player.getXRot(), player.onGround());
         Nilore.getInstance().getEventManager().call(pre);
@@ -137,7 +138,6 @@ public final class LocalPlayerPatch {
             pre.setPitch(interactRotation.getPitch());
         }
 
-        sendIsSprintingWithEvent(player);
         if ((Boolean) Access.call(player, "isControlledCamera")) {
             double lastX = (Double) Access.get(player, "xLast");
             double lastY = (Double) Access.get(player, "yLast");
@@ -227,9 +227,6 @@ public final class LocalPlayerPatch {
         boolean wasSprinting = (Boolean) Access.get(player, "wasSprinting");
         boolean isSprinting = player.isSprinting();
 
-        // The aura stops the sprint on purpose before a crit swing, and keeps it stopped for two
-        // ticks. Announcing the stop here is what makes the packet actually leave: the Sprint module
-        // is held off meanwhile, so aiStep cannot restart the sprint and hide the state change.
         boolean forceStop = tech.nilore.modules.impl.combat.Aura.sprintStopTicks > 0;
         if (forceStop) {
             isSprinting = false;

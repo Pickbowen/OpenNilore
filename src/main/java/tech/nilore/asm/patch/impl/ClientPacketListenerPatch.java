@@ -24,6 +24,7 @@ import tech.nilore.events.impl.EventServerSetPosition;
 import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.utils.HttpUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
+import tech.nilore.utils.network.ServerPacketManager;
 import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.utils.rotation.RotationManager;
 
@@ -109,34 +110,37 @@ public final class ClientPacketListenerPatch {
         invocation.call();
     }
 
-    /**
-     * Per-sub-packet receive pass. Vanilla's {@code handleBundlePacket} walks {@code subPackets()}
-     * and calls {@code Packet#handle} directly, so a bundled packet never reaches
-     * {@code Connection.genericsFtw} and never raises {@code EventGlobalPacket}. Without this the
-     * modules that key on a concrete inbound type — Velocity's knockback detection above all —
-     * silently stop working whenever the server packs its tick into one bundle.
-     *
-     * <p>Only the event is raised, not the hold path: {@code ServerPacketManager} cannot remove a
-     * sub-packet from the bundle, so queueing one would replay it on top of the vanilla dispatch.
-     * The freeze bookkeeping mirrors the non-bundled path.</p>
-     */
-    @Inject(
+    @WrapInvoke(
             method = "handleBundlePacket",
             desc = "(Lnet/minecraft/network/protocol/game/ClientboundBundlePacket;)V",
-            at = @At(At.Type.HEAD)
+            target = "net/minecraft/network/protocol/Packet/handle",
+            targetDesc = "(Lnet/minecraft/network/PacketListener;)V"
     )
-    public static void onHandleBundlePacket(ClientPacketListener listener, ClientboundBundlePacket packet,
-                                            CallbackInfo callbackInfo) {
-        if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
+    public static void onBundleSubPacket(ClientPacketListener listener, ClientboundBundlePacket packet,
+                                         Invocation<Packet<?>, Void> invocation) throws Exception {
+        Object instance = invocation.instance();
+        if (!(instance instanceof Packet<?> sub)) {
+            invocation.call();
             return;
         }
-        for (Packet<?> sub : packet.subPackets()) {
-            EventGlobalPacket event = new EventGlobalPacket(EventType.RECEIVE, sub);
-            Nilore.getInstance().getEventManager().call(event);
-            if (event.isCancelled()) {
-                continue;
-            }
-            MovementFreezeManager.handlePacket((Packet<?>) event.getPacket());
+        if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
+            invocation.call();
+            return;
+        }
+        EventGlobalPacket event = new EventGlobalPacket(EventType.RECEIVE, sub);
+        Nilore.getInstance().getEventManager().call(event);
+        if (event.isCancelled()) {
+            return;
+        }
+        Packet<?> outgoing = event.getPacket();
+        if (ServerPacketManager.shouldHandlePacket(outgoing)) {
+            return;
+        }
+        MovementFreezeManager.handlePacket(outgoing);
+        if (outgoing == sub) {
+            invocation.call();
+        } else {
+            ((Packet) outgoing).handle(listener);
         }
     }
 

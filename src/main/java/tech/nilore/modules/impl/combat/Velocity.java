@@ -6,6 +6,7 @@ import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -50,6 +51,14 @@ public class Velocity extends Module {
    public final BooleanValue showDelayHud = ValueBuilder.create(this, "Delay HUD").setDefaultBooleanValue(false).build().getBooleanValue();
    public final BooleanValue fireballCooldown = ValueBuilder.create(this, "Fireball Cooldown").setDefaultBooleanValue(true).build().getBooleanValue();
    public final BooleanValue delay = ValueBuilder.create(this, "Delay").setDefaultBooleanValue(true).build().getBooleanValue();
+   public final FloatValue maxDelay = ValueBuilder.create(this, "Max Delay")
+      .setDefaultFloatValue(40.0F)
+      .setFloatStep(1.0F)
+      .setMinFloatValue(5.0F)
+      .setMaxFloatValue(40.0F)
+      .setVisibility(this.delay::getCurrentValue)
+      .build()
+      .getFloatValue();
    public final BooleanValue waitForGround = ValueBuilder.create(this, "Delay Till Ground").setDefaultBooleanValue(false).build().getBooleanValue();
    public final FloatValue targetHorizontalSpeed = ValueBuilder.create(this, "Target Motion")
       .setDefaultFloatValue(0.15F)
@@ -77,12 +86,18 @@ public class Velocity extends Module {
 
    @Override
    public void onEnable() {
+      this.syncMaxDelay();
       this.performActionAlt();
    }
 
    @Override
    public void onDisable() {
       this.performActionAlt();
+      ServerPacketManager.setHoldTimeoutTicks(40);
+   }
+
+   private void syncMaxDelay() {
+      ServerPacketManager.setHoldTimeoutTicks(Math.round(this.maxDelay.getCurrentValue()));
    }
 
    private void performActionAlt() {
@@ -118,6 +133,10 @@ public class Velocity extends Module {
 
    @EventTarget
    public void onClientTick(EventClientTick event) {
+      this.syncMaxDelay();
+      if (activeValue && !ServerPacketManager.active) {
+         this.performActionAlt();
+      }
       if (this.fireballCooldownTicks <= 0 && mc.player != null && mc.level != null) {
          if (activeValue && this.delay.getCurrentValue() && ServerPacketManager.active && this.isValidEx()) {
             Entity entity = this.getEntity();
@@ -154,18 +173,24 @@ public class Velocity extends Module {
       // reach. The local isValidTarget is a target *filter* with no distance term, so using it here
       // let the bonus hit fire at 3.2 blocks and always reported Reach 3.1-3.2.
       Rotation active = RotationManager.getActiveRotation();
-      boolean hovered = RotationUtils.canAttack(active.getYaw(), active.getPitch(), box);
+      boolean hovered = RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, box);
       if (!hovered) {
          Vec3 eye = mc.player.getEyePosition();
-         Rotation rotation = RotationUtils.getRotations(eye, RotationUtils.getClosestPoint(eye, box));
-         if (!RotationUtils.canAttack(rotation.getYaw(), rotation.getPitch(), box)) {
+         Vec3 vec = RotationUtils.getClosestPoint(eye, box);
+         double dist = vec.distanceTo(eye);
+         double dx = vec.x - eye.x;
+         double dz = vec.z - eye.z;
+         float yaw = (float)(Mth.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0F;
+         float pitch = (float)(-(Mth.atan2(vec.y - eye.y, Mth.length(dx, dz)) * (180.0 / Math.PI)));
+         if (!RotationUtils.isHovered(yaw, pitch, 3.0, box) || dist > 3.0) {
             return null;
          }
 
-         RotationManager.requestRotation(rotation.toVec2f(), 2);
-         // Reference writes the angle directly: a queued request can lose the arbitration to Scaffold
-         // or AutoMLG, and the attack packet would then be sent on an angle the raycast never used.
-         RotationManager.currentRotation = rotation;
+         Rotation rotation = new Rotation(yaw, pitch, vec, eye);
+         RotationManager.requestRotation(rotation, 2);
+         // Requests are resolved later in the tick by RotationManager.updateRotations(). Wait until
+         // that pass actually selects this rotation before releasing or attacking on its angle.
+         return null;
       }
 
       return Aura.target;
@@ -261,17 +286,12 @@ public class Velocity extends Module {
 
       if (this.reductionTarget != null) {
          if (mc.player.isSprinting()) {
-            Rotation server = RotationManager.getServerRotation();
-            if (server == null || !RotationUtils.canAttack(server.getYaw(), server.getPitch(), this.reductionTarget.getBoundingBox())) {
-               this.reductionTarget = null;
-               return;
-            }
             PacketUtils.sendPacket(ServerboundInteractPacket.createAttackPacket(this.reductionTarget, mc.player.isShiftKeyDown()));
             mc.player.setDeltaMovement(mc.player.getDeltaMovement().multiply(0.6, 1.0, 0.6));
             mc.player.swing(InteractionHand.MAIN_HAND);
             AttackTracker.INSTANCE.performAction();
             Aura.resetAttackTimer();
-            Aura.lastAttackSprint = (Boolean)Access.get(mc.player, "wasSprinting");
+            Aura.activeValue = (Boolean)Access.get(mc.player, "wasSprinting");
          } else if (this.debugFails.getCurrentValue()) {
             this.applyTextCustom("not sprinting.");
          }
@@ -324,7 +344,7 @@ public class Velocity extends Module {
             }
          }
 
-         if (activeValue && count > 0) {
+         if (activeValue && count > 0 && Aura.sprintStopTicks <= 0) {
             mc.options.keySprint.setDown(true);
          }
       }
@@ -340,15 +360,15 @@ public class Velocity extends Module {
          // Reference filter: a living, non-self, non-spectator player. Without the self/spectator
          // guard the extra target can be the local player or a spectator, and the follow-up swing
          // goes out on an entity the server will not accept.
-         if (entity instanceof Player player && player != mc.player && !player.isSpectator() && player.isAlive()) {
+         if (entity instanceof Player player && player != mc.player && !player.isSpectator() && player.isAlive() && !Aura.targets.contains(entity)) {
             AABB box = entity.getDimensions(entity.getPose()).makeBoundingBox(entity.position());
             Vec3 point = RotationUtils.getClosestPoint(eye, box);
             if (point.distanceTo(eye) <= (double)this.releaseDistance.getCurrentValue()) {
                Rotation rotationToPos = RotationUtils.getRotations(eye, point);
-               if (RotationUtils.canAttack(rotationToPos.getYaw(), rotationToPos.getPitch(), box)) {
+               if (RotationUtils.isHovered(rotationToPos.getYaw(), rotationToPos.getPitch(), 3.0, box)) {
                   Aura.targets.add(entity);
                   Aura.target = entity;
-                  RotationManager.requestRotation(rotationToPos.toVec2f(), 2);
+                  RotationManager.requestRotation(rotationToPos, 2);
                   return true;
                }
             }
@@ -358,11 +378,6 @@ public class Velocity extends Module {
       return false;
    }
 
-   private static float aimRange() {
-      Module aura = Nilore.getInstance().getModuleManager().getModule(Aura.class);
-      return aura instanceof Aura module ? module.getAimRange() : 3.0F;
-   }
-
    @EventTarget
    public void onForward(EventMoveInput event) {
       if (mc.screen == null && (activeValue && ServerPacketManager.active || count > 0)) {
@@ -370,7 +385,7 @@ public class Velocity extends Module {
          event.setStrafe(0.0F);
          event.setModified(true);
          // Reference parity: the sprint flag lives on the rebuilt Input, not on the key mapping.
-         event.setSprint(true);
+         event.setSprint(Aura.sprintStopTicks <= 0);
       }
 
       if (count > 0) {
@@ -389,7 +404,7 @@ public class Velocity extends Module {
          && Aura.target != null
          && mc.screen == null) {
          Rotation active = RotationManager.getActiveRotation();
-         if (RotationUtils.isHovered(active.getYaw(), active.getPitch(), aimRange(), Aura.target.getBoundingBox())) {
+         if (RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, Aura.target.getBoundingBox())) {
             event.setJump(false);
          }
       }

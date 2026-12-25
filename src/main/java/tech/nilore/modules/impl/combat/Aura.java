@@ -1,6 +1,7 @@
 package tech.nilore.modules.impl.combat;
 
 import tech.nilore.Nilore;
+import tech.nilore.asm.patch.access.Access;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
 import tech.nilore.events.impl.EventClientTick;
@@ -21,15 +22,13 @@ import tech.nilore.modules.impl.render.HUD;
 import tech.nilore.modules.impl.render.arraylist.ArrayListRowRenderer;
 import tech.nilore.modules.impl.render.Render3DUtils;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.enchantment.Enchantments;
-import tech.nilore.asm.patch.access.Access;
 import tech.nilore.utils.AttackTracker;
 import tech.nilore.utils.BlinkingPlayer;
 import tech.nilore.utils.BoxRaytraceUtils;
 import tech.nilore.utils.FriendManager;
-import tech.nilore.utils.InventoryUtils;
 import tech.nilore.utils.MillisTimer;
 import tech.nilore.utils.NanoTimer;
+import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.RenderUtils;
 import tech.nilore.utils.Vector2f;
 import tech.nilore.utils.rotation.AimPointUtils;
@@ -93,7 +92,6 @@ public class Aura extends Module {
    public static Vector2f rotation;
    public static boolean activeValue;
    public static int sprintStopTicks;
-   public static boolean lastAttackSprint;
    public static final MillisTimer lastTimeUtil = new MillisTimer();
    private static final Map<Entity, Rotation> attackableTargets = new HashMap<>();
    ModeValue targetEsp = ValueBuilder.create(this, "Target ESP")
@@ -392,11 +390,11 @@ public class Aura extends Module {
       aimingTarget = null;
       rotation = null;
       this.canKeepSprinting = true;
+      activeValue = false;
+      sprintStopTicks = 0;
       attackableTargets.clear();
       this.targetIndex = 0;
       this.currentCps = this.nextCps();
-      sprintStopTicks = 0;
-      lastAttackSprint = false;
       nurikTextureLoadFailed = false;
    }
 
@@ -407,11 +405,11 @@ public class Aura extends Module {
       aimingTarget = null;
       rotation = null;
       this.canKeepSprinting = true;
+      activeValue = false;
+      sprintStopTicks = 0;
       attackableTargets.clear();
       targets.clear();
       this.targetIndex = 0;
-      sprintStopTicks = 0;
-      lastAttackSprint = false;
    }
 
    @EventTarget
@@ -420,9 +418,10 @@ public class Aura extends Module {
       aimingTarget = null;
       rotation = null;
       this.attackReady = false;
+      activeValue = false;
+      sprintStopTicks = 0;
       attackableTargets.clear();
       targets.clear();
-      lastAttackSprint = false;
    }
 
    public float getAimRange() {
@@ -433,9 +432,6 @@ public class Aura extends Module {
    public void onClientTick(EventClientTick event) {
       if (sprintStopTicks > 0) {
          sprintStopTicks--;
-         if (sprintStopTicks == 0 && this.keepSprint.getCurrentValue() && mc.options != null) {
-            mc.options.keySprint.setDown(true);
-         }
       }
 
       if (mc == null || mc.player == null || mc.level == null) {
@@ -544,15 +540,12 @@ public class Aura extends Module {
       if (lastTimeUtil.hasElapsed(delayMs)) {
          this.currentCps = this.nextCps();
          if (this.isValidAlt() && !attackableTargets.isEmpty()) {
-            for (Entity entity : attackableTargets.keySet()) {
-               this.updateEntity(entity);
-            }
-
+            attackableTargets.forEach(this::updateEntity);
             lastTimeUtil.reset();
             return;
          }
 
-         if (this.keepSprint.getCurrentValue()
+         if (keepSprintEnabled()
             && !this.canKeepSprinting
             && mc.player.isSprinting()
             && Velocity.count <= 0
@@ -589,9 +582,13 @@ public class Aura extends Module {
       sprintStopTicks = 2;
    }
 
+   private void updateEntity(Entity entity, Rotation rotation) {
+      PacketUtils.interactItemWithRotation(rotation);
+      this.updateEntity(entity);
+   }
+
    private void updateEntity(Entity entity) {
       if (AttackTracker.INSTANCE.getHeight() < 20) {
-         boolean sprinting = (Boolean)Access.get(mc.player, "wasSprinting");
          if (entity instanceof Player && !AntiBots.isBot(entity)) {
             KillSay.attackedPlayers.add(entity.getName().getString());
          }
@@ -603,8 +600,6 @@ public class Aura extends Module {
             mc.player.magicCrit(entity);
             mc.player.crit(entity);
          }
-
-         lastAttackSprint = sprinting;
       }
 
       this.canKeepSprinting = false;
@@ -667,21 +662,26 @@ public class Aura extends Module {
          return;
       }
 
-      if (!scaffoldEnabled()) {
-         for (Entity entity : mc.level.entitiesForRendering()) {
-            if (this.isValidTarget(entity)
-               && this.computeDistance(entity)
-                  <= (double)this.range.getCurrentValue() + (double)this.searchRangeOffset.getCurrentValue()) {
-               targets.add(entity);
-               if (this.isValidAlt()) {
-                  Rotation multiRotation = AimPointUtils.computeRotation(
-                     AimPointUtils.getInner(mc.player, entity, mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))
-                  );
-                  if (RotationUtils.isHovered(
-                     multiRotation.getYaw(), multiRotation.getPitch(), (double)this.range.getCurrentValue(), entity.getBoundingBox()
-                  )) {
-                     attackableTargets.put(entity, multiRotation);
-                  }
+      if (scaffoldEnabled()) {
+         target = null;
+         rotation = null;
+         this.canKeepSprinting = true;
+         return;
+      }
+
+      for (Entity entity : mc.level.entitiesForRendering()) {
+         if (this.isValidTarget(entity)
+            && this.computeDistance(entity)
+               <= (double)this.range.getCurrentValue() + (double)this.searchRangeOffset.getCurrentValue()) {
+            targets.add(entity);
+            if (this.isValidAlt()) {
+               Rotation multiRotation = AimPointUtils.computeRotation(
+                  AimPointUtils.getInner(mc.player, entity, mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))
+               );
+               if (RotationUtils.isHovered(
+                  multiRotation.getYaw(), multiRotation.getPitch(), (double)this.range.getCurrentValue(), entity.getBoundingBox()
+               )) {
+                  attackableTargets.put(entity, multiRotation);
                }
             }
          }

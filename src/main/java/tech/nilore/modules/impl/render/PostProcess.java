@@ -8,6 +8,7 @@ import tech.nilore.modules.ModuleInfo;
 import tech.nilore.modules.ModuleManager;
 import tech.nilore.modules.impl.combat.Aura;
 import tech.nilore.utils.renderer.BlurUtils;
+import tech.nilore.utils.renderer.ShadowUtils;
 import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.BooleanValue;
 import tech.nilore.values.impl.FloatValue;
@@ -36,6 +37,15 @@ public class PostProcess extends Module {
       .setFloatStep(1.0F)
       .build()
       .getFloatValue();
+   private final BooleanValue bloom = ValueBuilder.create(this, "Bloom").setDefaultBooleanValue(true).build().getBooleanValue();
+   private final FloatValue bloomFPS = ValueBuilder.create(this, "Bloom FPS")
+      .setVisibility(this.bloom::getCurrentValue)
+      .setFloatStep(1.0F)
+      .setDefaultFloatValue(90.0F)
+      .setMinFloatValue(15.0F)
+      .setMaxFloatValue(120.0F)
+      .build()
+      .getFloatValue();
 
    public void applyHudPostProcess(PoseStack stack) {
       if (!hasMaskConsumers()) {
@@ -44,6 +54,10 @@ public class PostProcess extends Module {
 
       if (this.blur.getCurrentValue()) {
          BlurUtils.onRenderAfterWorld(stack, this.blurFPS.getCurrentValue(), (int)this.strength.getCurrentValue());
+      }
+
+      if (this.bloom.getCurrentValue()) {
+         ShadowUtils.onRenderAfterWorld(stack, this.bloomFPS.getCurrentValue());
       }
    }
 
