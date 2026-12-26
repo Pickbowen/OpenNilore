@@ -22,6 +22,7 @@ final class LiquidNotificationRenderer {
    private static final float MIN_WIDTH = 130.0F;
    private static final float MAX_WIDTH = 240.0F;
    private static final float TEXT_X = 35.0F;
+   private static final float TEXT_RIGHT = 12.0F;
    private static final float ICON_X = 18.0F;
    private static final float INSET = 0.0F;
    private static final int SURFACE = 0xFF101722;
@@ -39,7 +40,7 @@ final class LiquidNotificationRenderer {
 
    static float width(String message) {
       float text = Fonts.harmony.getWidth(message == null ? "" : message, TITLE_SCALE);
-      return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, TEXT_X + text));
+      return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, TEXT_X + text + TEXT_RIGHT));
    }
 
    static String icon(NotificationLevel level) {
@@ -145,7 +146,7 @@ final class LiquidNotificationRenderer {
       Fonts.materialIcons.render(graphics, icon(level), x + ICON_X - iconWidth * 0.5F, y + (h - iconHeight) * 0.5F,
          new Color(withAlpha(accent, 1.0F), true), false, ICON_SCALE);
       Fonts.materialIcons.setAlpha(1.0F);
-      String text = truncate(message == null ? "" : message, TITLE_SCALE, w - TEXT_X);
+      String text = truncate(message == null ? "" : message, TITLE_SCALE, w - TEXT_X - TEXT_RIGHT);
       Fonts.harmony.setAlpha(clamp(alpha));
       Fonts.harmony.render(graphics, text, x + TEXT_X, y + (h - textHeight) * 0.5F,
          new Color(withAlpha(ON_SURFACE, 1.0F), true), true, TITLE_SCALE);

@@ -13,7 +13,7 @@ import net.minecraft.util.Mth;
 import org.joml.Matrix3x2f;
 
 public final class RoundedSkinRenderState implements GuiElementRenderState {
-   private static final int CORNER_SEGMENTS = 8;
+   private static final int CORNER_SEGMENTS = 32;
    private static final int POINTS = 4 * (CORNER_SEGMENTS + 1);
    private static final float[] UNIT_ARCS = buildUnitArcs();
 

@@ -135,6 +135,7 @@ public final class MinecraftPatch {
         if (Nilore.getInstance() == null || Nilore.getInstance().getEventManager() == null) {
             return;
         }
+        tech.nilore.utils.scaffold.BlockLookUtils.performAction();
         RotationManager.updateRotations();
     }
 

@@ -42,6 +42,11 @@ public class Watermark extends Module {
       .setVisibility(() -> this.style.isCurrentMode("Exhibition"))
       .build()
       .getBooleanValue();
+   public BooleanValue watermarkNlLogo = neverloseOption("Watermark NL logo", true);
+   public BooleanValue watermarkFps = neverloseOption("Watermark FPS", true);
+   public BooleanValue watermarkPing = neverloseOption("Watermark Ping", true);
+   public BooleanValue watermarkUsername = neverloseOption("Watermark Username", true);
+   public BooleanValue watermarkAvatar = neverloseOption("Watermark Avatar", true);
    public FloatValue watermarkSize = ValueBuilder.create(this, "Watermark Size")
       .setDefaultFloatValue(0.4F)
       .setFloatStep(0.01F)
@@ -55,6 +60,14 @@ public class Watermark extends Module {
    private final NavenStyle navenStyle = new NavenStyle();
    private final ExhibitionStyle exhibitionStyle = new ExhibitionStyle();
    private final SimpleStyle simpleStyle = new SimpleStyle();
+
+   private BooleanValue neverloseOption(String name, boolean defaultValue) {
+      return ValueBuilder.create(this, name)
+         .setDefaultBooleanValue(defaultValue)
+         .setVisibility(() -> this.style.isCurrentMode("Neverlose"))
+         .build()
+         .getBooleanValue();
+   }
 
    @EventTarget
    public void onRender(EventRender2D e) {
@@ -82,10 +95,11 @@ public class Watermark extends Module {
          return;
       }
 
-      for (BlurRect rect : this.blurRects) {
-         if (rect.width() > 0.0F && rect.height() > 0.0F) {
-            RenderUtils.drawRoundedRect(e.getStack(), rect.x(), rect.y(), rect.width(), rect.height(), rect.radius(), Integer.MIN_VALUE);
-         }
-      }
+       for (BlurRect rect : this.blurRects) {
+          if (rect.width() <= 0.0F || rect.height() <= 0.0F) continue;
+          if (e.getType() == EventType.GLOW && !rect.glow()) continue;
+          if (e.getType() == EventType.BLUR && rect.glow()) continue;
+          RenderUtils.drawRoundedRect(e.getStack(), rect.x(), rect.y(), rect.width(), rect.height(), rect.radius(), Integer.MIN_VALUE);
+       }
    }
 }

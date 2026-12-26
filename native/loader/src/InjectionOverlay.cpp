@@ -111,15 +111,13 @@ void InjectionOverlay::start() {
         const qint64 began = QDateTime::currentMSecsSinceEpoch();
         diag::note(QStringLiteral("注入开始: pid=%1 target=%2").arg(pid_).arg(target_));
 
-        // Startup window.
-        //
-        // The trigger fires the moment a java process appears, but a freshly
-        // started JVM has not loaded its classes yet. MaxHook decides what the
-        // host is by looking up net/minecraft/* as soon as it is mapped and does
-        // not survive being mapped into a JVM that has none of them - measured
-        // at ~50 ms to process exit. Waiting here is what separates "attached
-        // before the game existed" from "the payload rejected this host".
-        const int delay = loader_settings::inject_delay_ms();
+        const QString payload = loader_settings::payload_path();
+
+        // Startup window. Only the external payload (MaxHook) needs it: our
+        // own DLL waits for the game class inside its bootstrap, while the
+        // payload exits if mapped before net/minecraft/* exists. Without a
+        // payload the wait is pure delay in front of attach.
+        const int delay = payload.isEmpty() ? 0 : loader_settings::inject_delay_ms();
         if (delay > 0) {
             diag::note(QStringLiteral("注入前等待 %1 ms（JVM 类加载窗口）").arg(delay));
             Sleep(static_cast<DWORD>(delay));
@@ -136,7 +134,6 @@ void InjectionOverlay::start() {
         // image (MaxHook.dll), that image is mapped only after the spoofer is
         // actually in the target's module list - the payload reads the
         // fingerprint as soon as it runs, so the order is the whole point.
-        const QString payload = loader_settings::payload_path();
         if (err.empty() && !payload.isEmpty()) {
             // The spoofer's module must be resident before the payload runs, so
             // the surfaces are armed when the payload reads its first
@@ -151,18 +148,14 @@ void InjectionOverlay::start() {
             }
         }
 
-        // Liveness probe.
-        //
-        // "Injection succeeded" only means the payload got mapped and its entry
-        // point ran. A protected payload that rejects the host terminates the
-        // process almost immediately - MaxHook exits within ~50 ms when it is
-        // loaded into a JVM it does not accept - and the overlay would otherwise
-        // report success while the user watches the game window disappear.
-        // Waiting a short window turns that into one clear sentence instead of a
-        // silent failure the user has to diagnose.
-        if (err.empty() && !still_alive(static_cast<DWORD>(injected), 3000)) {
-            err = L"payload injected, but the process exited within 3000 ms "
-                  L"(the payload rejected this host)";
+        // Liveness probe. The protected payload rejects a bad host within
+        // ~50 ms; our own DLL is already loaded and initialized by the time
+        // attach returns, so it only needs a short settle window.
+        const DWORD settle_ms = payload.isEmpty() ? 250u : 3000u;
+        if (err.empty() && !still_alive(static_cast<DWORD>(injected), settle_ms)) {
+            err = L"payload injected, but the process exited within "
+                  + std::to_wstring(settle_ms)
+                  + L" ms (the payload rejected this host)";
         }
 
         const qint64 took = QDateTime::currentMSecsSinceEpoch() - began;

@@ -10,7 +10,6 @@ import org.slf4j.Logger;
 
 public class ShadowUtils {
    private static final Logger LOGGER = LogUtils.getLogger();
-   private static final float[] DEFAULT_COLOR = {0.90F, 0.90F, 0.90F};
    private static final TimeHelper shadowTimer = new TimeHelper();
    private static Framebuffer fbo1;
    private static Framebuffer fbo2;
@@ -107,7 +106,6 @@ public class ShadowUtils {
          shader.set("u_Direction", 0.0, 1.0);
          shader.set("u_Apply", 1.0);
          shader.set("u_Strength", 1.0);
-         shader.set("u_Color", DEFAULT_COLOR[0], DEFAULT_COLOR[1], DEFAULT_COLOR[2]);
          GL.bindTexture(fbo1.texture, 0);
          GL.bindTexture(maskTexture, 1);
          PostProcessRenderer.render(stack);

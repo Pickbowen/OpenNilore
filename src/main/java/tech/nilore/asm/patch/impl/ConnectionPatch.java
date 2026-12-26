@@ -4,11 +4,15 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.List;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
+import net.minecraft.network.syncher.SynchedEntityData.DataValue;
 import net.minecraft.server.network.EventLoopGroupHolder;
 import net.minecraft.util.debugchart.LocalSampleLogger;
 import tech.nilore.Nilore;
@@ -23,6 +27,7 @@ import tech.nilore.events.impl.EventGlobalPacket;
 import tech.nilore.modules.impl.misc.Disabler;
 import tech.nilore.modules.impl.misc.InventoryCleaner;
 import tech.nilore.utils.HttpUtils;
+import tech.nilore.utils.MovementUtils;
 import tech.nilore.utils.NetworkUtils;
 import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.movement.MovementFreezeManager;
@@ -75,6 +80,7 @@ public final class ConnectionPatch {
             invocation.call();
             return;
         }
+        updateSprintState(packet);
         if (Disabler.shouldDelay(packet)) {
             return;
         }
@@ -140,6 +146,18 @@ public final class ConnectionPatch {
             HttpUtils.get("http://127.0.0.1:23233/api/setHook?hook=1");
         } catch (IOException ignored) {
             // Helper service not running: not an error.
+        }
+    }
+
+    private static void updateSprintState(Packet<?> packet) {
+        if (packet instanceof ClientboundSetEntityDataPacket data && Minecraft.getInstance().player != null
+                && data.id() == Minecraft.getInstance().player.getId()) {
+            List<DataValue<?>> values = data.packedItems();
+            for (DataValue<?> value : values) {
+                if (value.id() == 0 && value.value() instanceof Byte flags) {
+                    MovementUtils.active = (flags & 8) != 0;
+                }
+            }
         }
     }
 }

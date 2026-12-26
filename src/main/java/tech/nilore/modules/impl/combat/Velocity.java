@@ -17,7 +17,6 @@ import tech.nilore.Nilore;
 import tech.nilore.asm.patch.access.Access;
 import tech.nilore.events.api.EventTarget;
 import tech.nilore.events.api.types.EventType;
-import tech.nilore.events.api.types.Priority;
 import tech.nilore.events.impl.EventClientTick;
 import tech.nilore.events.impl.EventClientWorld;
 import tech.nilore.events.impl.EventDisableRotation;
@@ -30,6 +29,7 @@ import tech.nilore.modules.Category;
 import tech.nilore.modules.Module;
 import tech.nilore.modules.ModuleInfo;
 import tech.nilore.utils.AttackTracker;
+import tech.nilore.utils.BoxRaytraceUtils;
 import tech.nilore.utils.PacketUtils;
 import tech.nilore.utils.rotation.Rotation;
 import tech.nilore.utils.rotation.RotationManager;
@@ -39,6 +39,7 @@ import tech.nilore.values.ValueBuilder;
 import tech.nilore.values.impl.BooleanValue;
 import tech.nilore.values.impl.FloatValue;
 import tech.nilore.utils.network.ServerPacketManager;
+import tech.nilore.utils.scaffold.BlockLookUtils;
 
 @ModuleInfo(
    name = "Velocity",
@@ -174,29 +175,23 @@ public class Velocity extends Module {
       }
 
       AABB box = Aura.target.getBoundingBox();
-
-      // Reference KillAura.isValidTarget(): the aim ray has to actually hit the box inside the 3.0
-      // reach. The local isValidTarget is a target *filter* with no distance term, so using it here
-      // let the bonus hit fire at 3.2 blocks and always reported Reach 3.1-3.2.
-      Rotation active = RotationManager.getActiveRotation();
-      boolean hovered = RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, box);
+      Rotation activeRotation = RotationManager.getActiveRotation();
+      boolean hovered = BlockLookUtils.isHovered(activeRotation.getYaw(), activeRotation.getPitch(), 3.0, box);
       if (!hovered) {
          Vec3 eye = mc.player.getEyePosition();
-         Vec3 vec = RotationUtils.getClosestPoint(eye, box);
+         Vec3 vec = BoxRaytraceUtils.computePosition(eye, box);
          double dist = vec.distanceTo(eye);
          double dx = vec.x - eye.x;
          double dz = vec.z - eye.z;
          float yaw = (float)(Mth.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0F;
          float pitch = (float)(-(Mth.atan2(vec.y - eye.y, Mth.length(dx, dz)) * (180.0 / Math.PI)));
-         if (!RotationUtils.isHovered(yaw, pitch, 3.0, box) || dist > 3.0) {
+         if (!BlockLookUtils.isHovered(yaw, pitch, 3.0, box) || dist > 3.0) {
             return null;
          }
 
          Rotation rotation = new Rotation(yaw, pitch, vec, eye);
          RotationManager.requestRotation(rotation, 2);
-         // Requests are resolved later in the tick by RotationManager.updateRotations(). Wait until
-         // that pass actually selects this rotation before releasing or attacking on its angle.
-         return null;
+         RotationManager.currentRotation = rotation;
       }
 
       return Aura.target;
@@ -350,7 +345,7 @@ public class Velocity extends Module {
             }
          }
 
-         if (activeValue && count > 0 && Aura.sprintStopTicks <= 0) {
+         if (activeValue && count > 0) {
             mc.options.keySprint.setDown(true);
          }
       }
@@ -362,16 +357,18 @@ public class Velocity extends Module {
       }
 
       Vec3 eye = mc.player.getEyePosition();
+      Vec3 rayOrigin = BlockLookUtils.vector != null ? BlockLookUtils.vector : eye;
       for (Entity entity : mc.level.entitiesForRendering()) {
          // Reference filter: a living, non-self, non-spectator player. Without the self/spectator
          // guard the extra target can be the local player or a spectator, and the follow-up swing
          // goes out on an entity the server will not accept.
          if (entity instanceof Player player && player != mc.player && !player.isSpectator() && player.isAlive() && !Aura.targets.contains(entity)) {
             AABB box = entity.getDimensions(entity.getPose()).makeBoundingBox(entity.position());
-            Vec3 point = RotationUtils.getClosestPoint(eye, box);
-            if (point.distanceTo(eye) <= (double)this.releaseDistance.getCurrentValue()) {
-               Rotation rotationToPos = RotationUtils.getRotations(eye, point);
-               if (RotationUtils.isHovered(rotationToPos.getYaw(), rotationToPos.getPitch(), 3.0, box)) {
+            if (BoxRaytraceUtils.computePosition(eye, box).distanceTo(eye)
+               <= (double)this.releaseDistance.getCurrentValue()) {
+               Vec3 point = BoxRaytraceUtils.computePosition(rayOrigin, box);
+               Rotation rotationToPos = RotationManager.getRotationToPos(point);
+               if (BlockLookUtils.isHovered(rotationToPos.getYaw(), rotationToPos.getPitch(), 3.0, box)) {
                   Aura.targets.add(entity);
                   Aura.target = entity;
                   RotationManager.requestRotation(rotationToPos, 2);
@@ -386,14 +383,11 @@ public class Velocity extends Module {
 
    @EventTarget
    public void onForward(EventMoveInput event) {
-      if (mc.screen == null
-         && mc.player != null
-         && (activeValue && ServerPacketManager.active && mc.player.fallDistance == 0.0F || count > 0)) {
+      if (mc.screen == null && (activeValue && ServerPacketManager.active || count > 0)) {
          event.setForward(1.0F);
          event.setStrafe(0.0F);
          event.setModified(true);
-         // Reference parity: the sprint flag lives on the rebuilt Input, not on the key mapping.
-         event.setSprint(Aura.sprintStopTicks <= 0);
+         event.setSprint(true);
       }
 
       if (count > 0) {

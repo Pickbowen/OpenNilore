@@ -53,6 +53,161 @@ public class RotationUtils {
       return new Rotation(Mth.wrapDegrees(yaw), Mth.wrapDegrees(pitch));
    }
 
+   public static Rotation calculate(Vec3 from, Vec3 to) {
+      Vec3 diff = to.subtract(from);
+      double distance = Math.hypot(diff.x, diff.z);
+      float yaw = (float)(Mth.atan2(diff.z, diff.x) * (180.0 / Math.PI)) - 90.0F;
+      float pitch = (float)(-(Mth.atan2(diff.y, distance) * (180.0 / Math.PI)));
+      return new Rotation(yaw, pitch);
+   }
+
+   public static Rotation calculate(Entity entity) {
+      return calculate(
+         entity.position().add(
+            0.0,
+            Math.max(
+               0.0,
+               Math.min(
+                  mc.player.getY() - entity.getY() + mc.player.getEyeHeight(),
+                  (entity.getBoundingBox().maxY - entity.getBoundingBox().minY) * 0.9
+               )
+            ),
+            0.0
+         )
+      );
+   }
+
+   public static Rotation calculate(Entity entity, boolean adaptive, double range) {
+      Rotation normalRotation = calculate(entity);
+      HitResult result = RayCastUtil.rayCast(normalRotation, range, 0.0F);
+      if (!adaptive || result != null && result.getType() == Type.ENTITY) {
+         return normalRotation;
+      }
+
+      AABB box = entity.getBoundingBox();
+      Vec3 basePos = entity.position();
+      for (double yPercent = 1.0; yPercent >= 0.0; yPercent -= 0.25 + Math.random() * 0.1) {
+         for (double xPercent = 1.0; xPercent >= -0.5; xPercent -= 0.5) {
+            for (double zPercent = 1.0; zPercent >= -0.5; zPercent -= 0.5) {
+               Vec3 targetPoint = basePos.add(
+                  (box.maxX - box.minX) * xPercent,
+                  (box.maxY - box.minY) * yPercent,
+                  (box.maxZ - box.minZ) * zPercent
+               );
+               Rotation adaptiveRotation = calculate(targetPoint);
+               HitResult cast = RayCastUtil.rayCast(adaptiveRotation, range, 0.0F);
+               if (cast != null && cast.getType() == Type.ENTITY) {
+                  return adaptiveRotation;
+               }
+            }
+         }
+      }
+
+      return normalRotation;
+   }
+
+   public static Rotation calculate(BlockPos to) {
+      return calculate(mc.player.getEyePosition(), new Vec3(to.getX(), to.getY(), to.getZ()).add(0.5, 0.5, 0.5));
+   }
+
+   public static Rotation calculate(Vec3 to) {
+      return calculate(mc.player.getEyePosition(), to);
+   }
+
+   public static Rotation calculate(Vec3 position, Direction direction) {
+      return calculate(
+         new Vec3(
+            position.x + 0.5 + direction.getStepX() * 0.5,
+            position.y + 0.5 + direction.getStepY() * 0.5,
+            position.z + 0.5 + direction.getStepZ() * 0.5
+         )
+      );
+   }
+
+   public static Rotation calculate(BlockPos position, Direction direction) {
+      return calculate(
+         new Vec3(
+            position.getX() + 0.5 + direction.getStepX() * 0.5,
+            position.getY() + 0.5 + direction.getStepY() * 0.5,
+            position.getZ() + 0.5 + direction.getStepZ() * 0.5
+         )
+      );
+   }
+
+   public static Rotation applySensitivityPatch(Rotation rotation) {
+      if (mc.player == null) {
+         return rotation;
+      }
+
+      Rotation previous = new Rotation(mc.player.yRotO, mc.player.xRotO);
+      return applySensitivityPatch(rotation, previous);
+   }
+
+   public static Rotation applySensitivityPatch(Rotation rotation, Rotation previous) {
+      float sensitivity = (float)(mc.options.sensitivity().get() * (1.0 + Math.random() / 1.0E7) * 0.6F + 0.2F);
+      double multiplier = sensitivity * sensitivity * sensitivity * 8.0F * 0.15;
+      float yaw = previous.getYaw() + (float)(Math.round((rotation.getYaw() - previous.getYaw()) / multiplier) * multiplier);
+      float pitch = previous.getPitch() + (float)(Math.round((rotation.getPitch() - previous.getPitch()) / multiplier) * multiplier);
+      return new Rotation(yaw, Mth.clamp(pitch, -90.0F, 90.0F));
+   }
+
+   public static Rotation relateToPlayerRotation(Rotation rotation) {
+      Rotation previous = new Rotation(mc.player.yRotO, mc.player.xRotO);
+      float yaw = previous.getYaw() + Mth.wrapDegrees(rotation.getYaw() - previous.getYaw());
+      float pitch = Mth.clamp(rotation.getPitch(), -90.0F, 90.0F);
+      return new Rotation(yaw, pitch);
+   }
+
+   public static Rotation resetRotation(Rotation rotation) {
+      if (rotation == null) {
+         return null;
+      }
+
+      float yaw = rotation.getYaw() + Mth.wrapDegrees(mc.player.getYRot() - rotation.getYaw());
+      return new Rotation(yaw, mc.player.getXRot());
+   }
+
+   public static Rotation move(Rotation lastRotation, Rotation targetRotation, double speed) {
+      if (speed != 0.0) {
+         double deltaYaw = Mth.wrapDegrees(targetRotation.getYaw() - lastRotation.getYaw());
+         double deltaPitch = targetRotation.getPitch() - lastRotation.getPitch();
+         double distance = Math.sqrt(deltaYaw * deltaYaw + deltaPitch * deltaPitch);
+         double distributionYaw = Math.abs(deltaYaw / distance);
+         double distributionPitch = Math.abs(deltaPitch / distance);
+         double maxYaw = speed * distributionYaw;
+         double maxPitch = speed * distributionPitch;
+         float moveYaw = (float)Math.max(Math.min(deltaYaw, maxYaw), -maxYaw);
+         float movePitch = (float)Math.max(Math.min(deltaPitch, maxPitch), -maxPitch);
+         return new Rotation(moveYaw, movePitch);
+      }
+
+      return new Rotation(0.0F, 0.0F);
+   }
+
+   public static Rotation smooth(Rotation lastRotation, Rotation targetRotation, double speed) {
+      float yaw = targetRotation.getYaw();
+      float pitch = targetRotation.getPitch();
+      float lastYaw = lastRotation.getYaw();
+      float lastPitch = lastRotation.getPitch();
+      if (speed != 0.0) {
+         Rotation move = move(lastRotation, targetRotation, speed);
+         yaw = lastYaw + move.getYaw();
+         pitch = lastPitch + move.getPitch();
+         for (int i = 1; i <= (int)(Minecraft.getInstance().getFps() / 20.0F + Math.random() * 10.0); i++) {
+            if (Math.abs(move.getYaw()) + Math.abs(move.getPitch()) > 0.0001) {
+               yaw += (Math.random() - 0.5) / 1000.0;
+               pitch -= Math.random() / 200.0;
+            }
+
+            Rotation fixed = applySensitivityPatch(new Rotation(yaw, pitch));
+            yaw = fixed.getYaw();
+            pitch = Math.max(-90.0F, Math.min(90.0F, fixed.getPitch()));
+         }
+      }
+
+      return new Rotation(yaw, pitch);
+   }
+
    public static Rotation getRotations(BlockPos pos, float partialTicks) {
       Vec3 playerVector = new Vec3(
          mc.player.getX() + mc.player.getDeltaMovement().x * (double)partialTicks,
@@ -364,6 +519,10 @@ public class RotationUtils {
       }
 
       Vec3 eye = serverEye();
+      if (box.contains(eye)) {
+         return true;
+      }
+
       Vec3 look = getLook(yaw, pitch);
       if (look.lengthSqr() < 1.0E-12) {
          return false;

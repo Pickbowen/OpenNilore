@@ -56,6 +56,8 @@ qt_add_executable(OpenNiloreLoader WIN32
     src/injector.cpp
     src/attach_inject.cpp
     src/attach_inject.h
+    src/attach_native.cpp
+    src/attach_native.h
     src/inject_support.cpp
     src/inject_support.h
     src/syscalls.cpp

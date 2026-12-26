@@ -104,7 +104,7 @@ public class SafeWalk extends Module {
       }
 
       Scaffold scaffold = (Scaffold)Nilore.getInstance().getModuleManager().getModule(Scaffold.class);
-      if (!scaffold.isEnabled() || !scaffold.eagle.getCurrentValue()) {
+      if (!scaffold.isEnabled() || !scaffold.safeWalk.getCurrentValue()) {
          e.setSneak(true);
       }
    }

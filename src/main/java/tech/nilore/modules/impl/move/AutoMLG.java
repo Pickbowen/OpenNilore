@@ -72,6 +72,7 @@ public class AutoMLG extends Module {
    private int coolDownTicks = 0;
    private boolean rotationPending;
    private boolean collectWaterPending;
+   private boolean waitingForLanding;
    private int pendingActionTicks;
    private int previousSlot = -1;
    public boolean rotation = false;
@@ -159,6 +160,16 @@ public class AutoMLG extends Module {
          }
       }
 
+      if (this.waitingForLanding) {
+         this.rotation = false;
+         if (!this.isSafelyLanded()) {
+            this.pendingActionTicks = 0;
+            return;
+         }
+
+         this.waitingForLanding = false;
+      }
+
       if (this.isValidEx()) {
          if (++this.pendingActionTicks > 20) {
             this.rotationPending = false;
@@ -211,7 +222,7 @@ public class AutoMLG extends Module {
 
    private void performActionAlt() {
       int emptyBucketSlot = this.getBucketSlot(Items.BUCKET);
-      if (emptyBucketSlot == -1 || !this.collectWaterPending) {
+      if (emptyBucketSlot == -1 || !this.collectWaterPending || !this.isSafelyLanded()) {
          return;
       }
 
@@ -292,9 +303,14 @@ public class AutoMLG extends Module {
 
       if (mc.player.getInventory().getItem(mc.player.getInventory().getSelectedSlot()).getItem() == Items.BUCKET) {
          this.collectWaterPending = true;
+         this.waitingForLanding = true;
       }
 
       this.performActionImpl();
+   }
+
+   private boolean isSafelyLanded() {
+      return mc.player != null && mc.player.onGround() && !mc.player.isFallFlying();
    }
 
    private static List<Entry> collectItems() {
@@ -367,6 +383,7 @@ public class AutoMLG extends Module {
       this.rotation = false;
       this.rotationPending = false;
       this.collectWaterPending = false;
+      this.waitingForLanding = false;
       this.pendingActionTicks = 0;
       this.performActionImpl();
    }
