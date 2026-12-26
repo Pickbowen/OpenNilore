@@ -135,12 +135,29 @@ HMODULE remote_load_library(HANDLE process, const wchar_t* dll_name) {
 }
 
 HMODULE find_remote_module(HANDLE process, const wchar_t* name) {
-    HMODULE mods[1024];
+    std::vector<HMODULE> mods(256);
     DWORD cb = 0;
-    if (!EnumProcessModulesEx(process, mods, sizeof mods, &cb, LIST_MODULES_ALL)) {
-        return nullptr;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        DWORD needed = 0;
+        const BOOL ok = EnumProcessModulesEx(process, mods.data(),
+                static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &needed, LIST_MODULES_ALL);
+        if (!ok) {
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+                needed <= mods.size() * sizeof(HMODULE) || needed > 4u * 1024u * 1024u) {
+                return nullptr;
+            }
+            mods.resize(needed / sizeof(HMODULE) + 1);
+            continue;
+        }
+        if (needed > mods.size() * sizeof(HMODULE)) {
+            mods.resize(needed / sizeof(HMODULE) + 1);
+            continue;
+        }
+        cb = needed;
+        break;
     }
-    DWORD count = cb / sizeof(HMODULE);
+    if (cb == 0) return nullptr;
+    const DWORD count = cb / sizeof(HMODULE);
     for (DWORD i = 0; i < count; ++i) {
         wchar_t buf[MAX_PATH];
         if (GetModuleBaseNameW(process, mods[i], buf, MAX_PATH)) {

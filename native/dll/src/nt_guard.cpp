@@ -51,7 +51,8 @@ bool freeze_state(FreezeState& s) {
                 if (te.th32OwnerProcessID != selfPid) continue;
                 if (te.th32ThreadID == selfTid) continue;
                 ++seen;
-                HANDLE h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+                HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT,
+                                      FALSE, te.th32ThreadID);
                 if (!h) continue;
                 if (SuspendThread(h) == static_cast<DWORD>(-1)) {
                     CloseHandle(h);
@@ -85,6 +86,21 @@ FreezeGuard::~FreezeGuard() {
 
 bool FreezeGuard::ok() const {
     return impl_ != nullptr;
+}
+
+bool FreezeGuard::any_inside(const void* addr, size_t len) const {
+    const FreezeState* s = static_cast<const FreezeState*>(impl_);
+    if (!s || !addr || !len) return false;
+    const uintptr_t lo = reinterpret_cast<uintptr_t>(addr);
+    const uintptr_t hi = lo + len;
+    for (HANDLE h : s->threads) {
+        CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext(h, &ctx)) continue;
+        const uintptr_t rip = static_cast<uintptr_t>(ctx.Rip);
+        if (rip > lo && rip < hi) return true;
+    }
+    return false;
 }
 
 namespace {
@@ -434,17 +450,33 @@ bool write_first_stage(HookRec& h) {
     std::memcpy(buf + 1, &rel, 4);
     for (int i = static_cast<int>(kPatchSize); i < h.displaced; ++i) buf[i] = 0x90;
 
-    CodeWriter w(h.target, static_cast<size_t>(h.displaced));
-    if (!w.ok()) {
-        openzen::log::error("ntguard: cannot open %p for writing (ACG/HVCI?)",
-                            static_cast<void*>(h.target));
-        return false;
+    // A suspended thread can be sitting between two of the displaced
+    // instructions: resuming it after the bytes changed would execute the tail
+    // of an instruction that no longer exists. Retry until every frozen RIP is
+    // outside the window; these prologues run for nanoseconds, so a few tries
+    // normally suffice.
+    const size_t displaced = static_cast<size_t>(h.displaced);
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        bool conflicted = false;
+        {
+            FreezeGuard freeze;
+            conflicted = freeze.any_inside(h.target, displaced);
+            if (!conflicted) {
+                CodeWriter w(h.target, displaced);
+                if (!w.ok()) {
+                    openzen::log::error("ntguard: cannot open %p for writing (ACG/HVCI?)",
+                                        static_cast<void*>(h.target));
+                    return false;
+                }
+                std::memcpy(h.target, buf, displaced);
+                return true;
+            }
+        }
+        if (conflicted) Sleep(1);
     }
-    {
-        FreezeGuard freeze;
-        std::memcpy(h.target, buf, static_cast<size_t>(h.displaced));
-    }
-    return true;
+    openzen::log::error("ntguard: %p stayed busy for 32 attempts; leaving it unhooked",
+                        static_cast<void*>(h.target));
+    return false;
 }
 
 bool first_stage_intact(const HookRec& h) {
@@ -562,6 +594,28 @@ bool unlink_module(HMODULE self) {
     auto* ldr = *reinterpret_cast<LdrData**>(peb + kPebLdrOffset);
     if (!ldr) return false;
 
+    // The JVM keeps loading DLLs on other threads while this runs. Walking a
+    // list another thread is splicing nodes into is how a bad pointer gets
+    // dereferenced; hold the loader lock across the walk. TRY_ONLY so a busy
+    // loader lock (class library loading at startup) degrades to "not
+    // unlinked" instead of blocking the bootstrap thread behind it.
+    using LdrLockLoaderLock_t = NTSTATUS (NTAPI*)(ULONG, PULONG, PVOID*);
+    using LdrUnlockLoaderLock_t = NTSTATUS (NTAPI*)(ULONG, PVOID);
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    auto lock_loader = ntdll
+        ? reinterpret_cast<LdrLockLoaderLock_t>(export_of(ntdll, "LdrLockLoaderLock"))
+        : nullptr;
+    auto unlock_loader = ntdll
+        ? reinterpret_cast<LdrUnlockLoaderLock_t>(export_of(ntdll, "LdrUnlockLoaderLock"))
+        : nullptr;
+    if (!lock_loader || !unlock_loader) return false;
+    ULONG disposition = 0;
+    PVOID cookie = nullptr;
+    if (lock_loader(2 /* TRY_ONLY */, &disposition, &cookie) < 0 || disposition == 0) {
+        return false;
+    }
+    const bool acquired = disposition == 1;
+
     LIST_ENTRY* heads[3]   = {&ldr->InLoadOrderModuleList,
                               &ldr->InMemoryOrderModuleList,
                               &ldr->InInitializationOrderModuleList};
@@ -598,6 +652,7 @@ bool unlink_module(HMODULE self) {
             p = next;
         }
     }
+    if (acquired) unlock_loader(0, cookie);
     return removed;
 }
 
@@ -691,6 +746,80 @@ void hide_range(void* base, size_t size) {
     g_hidden_count.store(n + 1, std::memory_order_release);
     openzen::log::info("ntguard: hidden range %p+0x%zx",
                        base, size);
+}
+
+bool ensure_cfg_target(void* fn) {
+    if (!fn) return false;
+
+    static std::mutex g_cfg_mtx;
+    static std::vector<void*> g_cfg_done;
+
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_mtx);
+        for (void* p : g_cfg_done) {
+            if (p == fn) return true;
+        }
+    }
+
+    auto remember = [&]() {
+        std::lock_guard<std::mutex> lk(g_cfg_mtx);
+        g_cfg_done.push_back(fn);
+    };
+
+    using GetMitigation_t = BOOL (WINAPI*)(HANDLE, int, PVOID, SIZE_T);
+    using SetTargets_t = BOOL (WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, void*);
+
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return true;
+    auto get_policy = reinterpret_cast<GetMitigation_t>(
+        GetProcAddress(k32, "GetProcessMitigationPolicy"));
+    auto set_targets = reinterpret_cast<SetTargets_t>(
+        GetProcAddress(k32, "SetProcessValidCallTargets"));
+    if (!get_policy || !set_targets) return true;   // pre-CFG Windows
+
+    // PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY: bit 0 is
+    // EnableControlFlowGuard.
+    ULONG flags = 0;
+    if (!get_policy(GetCurrentProcess(), 7, &flags, sizeof flags) || !(flags & 1u)) {
+        remember();
+        return true;   // CFG is not enforced for this process
+    }
+
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const uintptr_t page = si.dwPageSize ? si.dwPageSize : 0x1000;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(fn);
+    const uintptr_t base = addr & ~(page - 1);
+
+    struct CfgTarget {
+        ULONG_PTR Offset;
+        ULONG_PTR Flags;
+    } info{};
+    info.Flags = 1;   // CFG_CALL_TARGET_VALID
+
+    // Try the exact offset first, then the enclosing 16-byte CFG bitmap slot
+    // (the bitmap is 16-byte granular, the API may reject a non-aligned offset).
+    const ULONG_PTR offsets[2] = {
+        static_cast<ULONG_PTR>(addr - base),
+        static_cast<ULONG_PTR>((addr & ~static_cast<uintptr_t>(15)) - base),
+    };
+    bool ok = false;
+    for (ULONG_PTR off : offsets) {
+        info.Offset = off;
+        if (set_targets(GetCurrentProcess(), const_cast<void*>(
+                            reinterpret_cast<const void*>(base)),
+                        page, 1, &info)) {
+            ok = true;
+            break;
+        }
+    }
+    if (!ok) {
+        openzen::log::error("ntguard: CFG is on and %p could not be registered as a valid "
+                            "call target", fn);
+        return false;
+    }
+    remember();
+    return true;
 }
 
 void* relay_for(void* detour) {
@@ -894,18 +1023,24 @@ bool install(bool code_hooks) {
     g_code_hooks = code_hooks;
 
     // 1. PEB unlink. Every "which modules are loaded" check starts here, and it
-    //    is the cheapest one an anticheat can run.
+    //    is the cheapest one an anticheat can run. Only a loader-registered
+    //    image is in those lists; this DLL is normally manual-mapped, so asking
+    //    the loader first skips the list walk entirely instead of walking the
+    //    live lists for an entry that cannot be there.
     if (self) {
-        if (unlink_module(self)) {
+        HMODULE registered = nullptr;
+        const BOOL in_loader = GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(self), &registered);
+        if (!in_loader) {
+            openzen::log::info("ntguard: this module is not loader-registered "
+                               "(manual-mapped); nothing to unlink");
+        } else if (unlink_module(self)) {
             openzen::log::info("ntguard: %p unlinked from the PEB module lists",
                                static_cast<void*>(self));
         } else {
-            // Not an error: the loader manual-maps this image, so it was never
-            // inserted into the module lists and there is nothing to remove.
-            // Logged at info so a real loader change still shows up as "did
-            // find and unlink" disappearing from the log.
-            openzen::log::info("ntguard: this module is not in the PEB lists "
-                               "(manual-mapped); nothing to unlink");
+            openzen::log::info("ntguard: PEB unlink skipped (loader lock busy)");
         }
     }
 

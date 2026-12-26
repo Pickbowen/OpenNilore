@@ -104,8 +104,21 @@ bool locate_jcmd(const std::wstring& java_image, std::wstring& out_path) {
 
 void clean_staged_payloads(DWORD keep_for_pid) {
     const QString dir = QDir::tempPath();
-    const QString prefix = QStringLiteral("OpenNilore");
     QDir d(dir);
+
+    // Current layout: one subdirectory per attach so the loaded module keeps
+    // the plain "OpenNilore.dll" base name (callers wait on that name).
+    const QStringList stage_dirs = d.entryList(
+        QStringList{QStringLiteral("nilore_*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString& name : stage_dirs) {
+        if (keep_for_pid != 0 &&
+            name.contains(QStringLiteral("_%1_").arg(keep_for_pid))) {
+            continue;
+        }
+        QDir(dir + QStringLiteral("/") + name).removeRecursively();
+    }
+
+    // Legacy flat files from earlier builds.
     const QStringList entries = d.entryList(
         QStringList{QStringLiteral("OpenNilore_*.dll")}, QDir::Files);
     for (const QString& name : entries) {
@@ -124,12 +137,18 @@ std::wstring inject_via_jvmti_attach(DWORD pid, const std::wstring& java_image,
     }
 
     // The attach mechanism loads a file, so the embedded payload has to land on
-    // disk for this backend. Names are per-pid + tick so two runs never collide,
-    // and cleanup keeps the temp directory from growing.
+    // disk for this backend. Names are per-pid + tick so two runs never
+    // collide, and cleanup keeps the temp directory from growing. The DLL sits
+    // in a unique subdirectory under its real name: callers poll the module
+    // list for "OpenNilore.dll", which only matches when the file base name is
+    // not decorated.
     const QString temp = QDir::tempPath();
-    const QString staged_name =
-        QStringLiteral("OpenNilore_%1_%2.dll").arg(pid).arg(GetTickCount64());
-    const QString staged = temp + QStringLiteral("/") + staged_name;
+    const QString stage_dir = temp
+        + QStringLiteral("/nilore_%1_%2").arg(pid).arg(GetTickCount64());
+    if (!QDir().mkpath(stage_dir)) {
+        return L"cannot create payload staging directory";
+    }
+    const QString staged = stage_dir + QStringLiteral("/OpenNilore.dll");
 
     {
         QFile f(staged);
@@ -140,15 +159,15 @@ std::wstring inject_via_jvmti_attach(DWORD pid, const std::wstring& java_image,
                                       static_cast<qint64>(dll_size));
         f.close();
         if (written != static_cast<qint64>(dll_size)) {
-            QFile::remove(staged);
-            return L"staged payload write incomplete";
+        QDir(stage_dir).removeRecursively();
+        return L"staged payload write incomplete";
         }
     }
     diag::note(QStringLiteral("JVMTI attach: payload staged at %1").arg(staged));
 
     std::wstring jcmd;
     if (!locate_jcmd(java_image, jcmd)) {
-        QFile::remove(staged);
+        QDir(stage_dir).removeRecursively();
         return L"jcmd not found beside the target JVM (attach backend unavailable)";
     }
 
@@ -164,12 +183,12 @@ std::wstring inject_via_jvmti_attach(DWORD pid, const std::wstring& java_image,
     QString out;
     QString err;
     if (!run_jcmd(exe, args, 30000, exit_code, out, err)) {
-        QFile::remove(staged);
+        QDir(stage_dir).removeRecursively();
         return wide(err);
     }
 
     if (!looks_like_success(out, err, exit_code)) {
-        QFile::remove(staged);
+        QDir(stage_dir).removeRecursively();
         const QString detail = (err + out).trimmed();
         return wide(QStringLiteral("jcmd JVMTI.agent_load failed (exit %1): %2")
                         .arg(exit_code)

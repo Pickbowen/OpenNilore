@@ -21,11 +21,41 @@ std::wstring inject(DWORD pid) {
         return std::wstring();
     }
 
-    std::wstring err = inject_in_memory(pid, dll_data, dll_size);
-    if (!err.empty()) {
-        diag::note(QStringLiteral("manual map 失败: ") + QString::fromStdWString(err));
+    // The target's own image path tells us which JVM to ask, so read it once
+    // and reuse it for the attach backend.
+    std::wstring java_image;
+    {
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (process) {
+            wchar_t buf[MAX_PATH * 2] = {0};
+            DWORD size = static_cast<DWORD>(sizeof buf / sizeof buf[0]);
+            if (QueryFullProcessImageNameW(process, 0, buf, &size)) {
+                java_image.assign(buf, size);
+            }
+            CloseHandle(process);
+        }
     }
-    return err;
+
+    // JVMTI attach first: the JVM loads the module itself and calls
+    // Agent_OnAttach on a thread it owns, so the agent gets a live JNIEnv
+    // instead of the NULL one a remote-thread injection thread sees.
+    if (loader_settings::inject_mode() != 2 && !java_image.empty()) {
+        std::wstring attach_err =
+            inject_via_jvmti_attach(pid, java_image, dll_data, dll_size);
+        if (attach_err.empty()) return attach_err;
+        diag::note(QStringLiteral("JVMTI attach 失败，回退: ")
+                   + QString::fromStdWString(attach_err));
+        if (loader_settings::inject_mode() == 1) return attach_err;
+    }
+
+    std::wstring fast = inject_via_loadlibrary(pid, dll_data, dll_size);
+    if (fast.empty()) return fast;
+
+    diag::note(QStringLiteral("LoadLibrary 路径失败，回退 manual map: ") + QString::fromStdWString(fast));
+    std::wstring slow = inject_in_memory(pid, dll_data, dll_size);
+    if (slow.empty()) return slow;
+
+    return fast;
 }
 
 std::wstring inject_with_bypass(DWORD pid, const std::wstring& command_line,

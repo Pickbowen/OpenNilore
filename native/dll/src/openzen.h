@@ -51,4 +51,10 @@ namespace classes {
 // Returns 0 on success; the non-zero codes are the per-stage failures.
 DWORD bootstrap_body(JavaVM* vm);
 
+// Exactly one path runs the bootstrap: when the DLL is loaded as a JVMTI agent
+// the loader's DllMain thread and Agent_OnAttach both become live in the same
+// process. The first to arrive claims it; the other returns without acting.
+bool claim_bootstrap();
+void release_bootstrap();
+
 } // namespace openzen

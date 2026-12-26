@@ -16,11 +16,7 @@
 #include <windows.h>
 #include <jni.h>
 
-#include <atomic>
-
 namespace {
-
-std::atomic<bool> g_agent_entered{false};
 
 // Guard and spoof installation that must happen on the agent thread itself:
 // both are pure hook installs and return quickly, so doing them here puts the
@@ -89,8 +85,9 @@ DWORD WINAPI agent_bootstrap(LPVOID arg) {
 jint agent_entry(JavaVM* vm, const char* flavour) {
     if (!vm) return JNI_ERR;
 
-    bool expected = false;
-    if (g_agent_entered.compare_exchange_strong(expected, true)) {
+    // Loading the module as an agent also runs DllMain, whose bootstrap thread
+    // reaches the same point; exactly one of them may install and bootstrap.
+    if (::openzen::claim_bootstrap()) {
         ::openzen::log::init();
         ::openzen::log::info("agent: %s entered, pid=%lu thread=%lu",
                              flavour, GetCurrentProcessId(), GetCurrentThreadId());
@@ -101,9 +98,10 @@ jint agent_entry(JavaVM* vm, const char* flavour) {
             CloseHandle(t);
         } else {
             ::openzen::log::error("agent: could not spawn the bootstrap thread");
+            ::openzen::release_bootstrap();
         }
     } else {
-        ::openzen::log::info("agent: %s repeated, already bootstrapping", flavour);
+        ::openzen::log::info("agent: %s arrived, bootstrap already claimed", flavour);
     }
 
     // Returning promptly matters: the attach API waits for this to return and

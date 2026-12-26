@@ -571,6 +571,17 @@ bool hook_slot_with_table(void** vtbl, int index, Fn hook,
     const bool relayed = patch_target != nullptr;
     if (!patch_target) patch_target = reinterpret_cast<void*>(hook);
 
+    // The address written into the slot is what an instrumented caller
+    // indirect-calls; under CFG it must be registered as a valid target. That
+    // is the relay when one was interposed, and the hook for callers that
+    // resolve it directly.
+    if (!ntguard::ensure_cfg_target(patch_target) ||
+        !ntguard::ensure_cfg_target(reinterpret_cast<void*>(hook))) {
+        openzen::log::error("WMI vtbl: %s target %p is not a valid CFG call target; "
+                            "not patching", what, patch_target);
+        return false;
+    }
+
     // Publish first: the hook can only be reached once the slot points at it,
     // and by then the original must already be visible to the reader.
     if (!table.publish(vtbl, original)) {
@@ -818,55 +829,9 @@ HRESULT STDMETHODCALLTYPE HookExecQuery(IWbemServices* self, const BSTR lang, co
 // ---- CFG -------------------------------------------------------------------
 // Control Flow Guard rejects an indirect call to an address outside the CFG
 // bitmap, and every call the anticheat makes through these tables is exactly
-// such a call. When the mitigation is on, register each hook as a valid target
-// instead of letting the first query crash the process.
-//
-// The structures and the two exports are declared locally rather than pulled
-// from winnt.h: they only exist in recent SDKs, and the layout is ABI-fixed.
-struct CfgCallTargetInfo {
-    ULONG_PTR Offset;
-    ULONG Flags;
-};
-constexpr ULONG kCfgCallTargetValid = 0x00000001;
-constexpr int kPolicyControlFlowGuard = 7;   // PROCESS_MITIGATION_POLICY value
-
-bool register_cfg_target(void* fn) {
-    using GetMitigation_t = BOOL (WINAPI*)(HANDLE, int, PVOID, SIZE_T);
-    using SetTargets_t = BOOL (WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, CfgCallTargetInfo*);
-
-    HMODULE k32 = GetModuleHandleA("kernel32.dll");
-    if (!k32) return true;
-    auto get_policy = reinterpret_cast<GetMitigation_t>(
-        GetProcAddress(k32, "GetProcessMitigationPolicy"));
-    auto set_targets = reinterpret_cast<SetTargets_t>(
-        GetProcAddress(k32, "SetProcessValidCallTargets"));
-    if (!get_policy || !set_targets) return true;   // pre-CFG Windows
-
-    // PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY is a union whose DWORD is
-    // all we need; bit 0 is EnableControlFlowGuard.
-    ULONG flags = 0;
-    if (!get_policy(GetCurrentProcess(), kPolicyControlFlowGuard, &flags, sizeof flags)) {
-        return true;
-    }
-    if (!(flags & 0x1u)) return true;
-
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    const uintptr_t page = si.dwPageSize ? si.dwPageSize : 0x1000;
-    void* base = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(fn) & ~(page - 1));
-
-    CfgCallTargetInfo info{};
-    info.Offset = static_cast<ULONG_PTR>(reinterpret_cast<uintptr_t>(fn)
-                                         - reinterpret_cast<uintptr_t>(base));
-    info.Flags = kCfgCallTargetValid;
-    if (!set_targets(GetCurrentProcess(), base, page, 1, &info)) {
-        openzen::log::error("WMI vtbl: CFG is on and a hook (%p) could not be registered "
-                            "as a call target", fn);
-        return false;
-    }
-    note("WMI vtbl: hook %p registered as a CFG call target", fn);
-    return true;
-}
+// such a call. Registration lives in ntguard::ensure_cfg_target and is done in
+// hook_slot_with_table for the pointer actually stored in the slot (the ntdll
+// relay when one was interposed, otherwise the hook itself).
 
 // ---- COM -------------------------------------------------------------------
 
@@ -1184,15 +1149,10 @@ SelfCheck self_check_in_process() {
 // The install path, with no fault handling of its own: the guard below runs it
 // inside __try so any access violation while probing COM is caught.
 static int install_wmi_vtbl_inner() {
-    // Register the CFG targets before any slot can point at them. HookObjGet is
-    // included on purpose: the anticheat calls IWbemClassObject::Get through
-    // its own code, so that call is CFG-checked too, and the previous list
-    // omitted it - armed on a CFG process, the first property read faulted.
+    // hook_slot_with_table registers the address it stores (relay or hook) as
+    // a CFG call target before patching, so no slot can point at an address
+    // CFG would reject. Nothing to pre-register here.
     note("WMI vtbl: step 1/4 CFG targets");
-    if (!register_cfg_target(reinterpret_cast<void*>(&HookGetObject))) return kWmiVtblUnavailable;
-    if (!register_cfg_target(reinterpret_cast<void*>(&HookExecQuery))) return kWmiVtblUnavailable;
-    if (!register_cfg_target(reinterpret_cast<void*>(&HookNext))) return kWmiVtblUnavailable;
-    if (!register_cfg_target(reinterpret_cast<void*>(&HookObjGet))) return kWmiVtblUnavailable;
 
     // Every relay the hooks will need, built now. From here on the hook path
     // only reads this table: no cave carving, no guard lock, no logging.

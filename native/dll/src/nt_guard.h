@@ -127,6 +127,14 @@ void stop_watchdog();
 // Every step is best-effort and logged.
 bool install(bool code_hooks = false);
 
+// Mark `fn` as a valid indirect-call target for Control Flow Guard when the
+// process has CFG enabled. Any pointer written into an IAT slot or a vtable
+// slot is called indirectly; a CFG-instrumented caller validates the target
+// and fast-fails on an address that is not in the bitmap (this DLL is manually
+// mapped/hidden, so it never is unless registered here). No-op on processes
+// without CFG. Returns false only when CFG is on and registration failed.
+bool ensure_cfg_target(void* fn);
+
 // True when install() was called with code_hooks = true. Callers that would
 // otherwise patch a signed module (the MAC surface) check this first: in
 // data-only mode they must use an import-table patch or stay off, never an
@@ -143,6 +151,11 @@ public:
     FreezeGuard(const FreezeGuard&) = delete;
     FreezeGuard& operator=(const FreezeGuard&) = delete;
     bool ok() const;
+
+    // True when a frozen thread's RIP lies strictly inside [addr, addr+len).
+    // Such a thread has already executed part of the prologue and would resume
+    // into the rewritten bytes, so a patch must not be applied in that window.
+    bool any_inside(const void* addr, size_t len) const;
 
 private:
     void* impl_;

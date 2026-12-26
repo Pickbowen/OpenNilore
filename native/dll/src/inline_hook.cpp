@@ -275,13 +275,32 @@ bool install_inline_hook(void* target_v, void* hook_v, void** original) {
     std::memcpy(patch + 1, &rel, 4);
     for (int i = kPatchSize; i < need; ++i) patch[i] = 0x90;
 
-    {
-        ntguard::FreezeGuard freeze;
-        std::memcpy(target, patch, static_cast<size_t>(need));
+    // Same guard as ntguard's first stage: never rewrite bytes a frozen thread
+    // is still standing in the middle of.
+    bool applied = false;
+    for (int attempt = 0; attempt < 32 && !applied; ++attempt) {
+        {
+            ntguard::FreezeGuard freeze;
+            if (freeze.any_inside(target, static_cast<size_t>(need))) {
+                applied = false;
+            } else {
+                std::memcpy(target, patch, static_cast<size_t>(need));
+                applied = true;
+            }
+        }
+        if (!applied) Sleep(1);
     }
     DWORD ignored = 0;
     VirtualProtect(target, static_cast<size_t>(need), old, &ignored);
     FlushInstructionCache(GetCurrentProcess(), target, static_cast<size_t>(need));
+
+    if (!applied) {
+        if (tramp) VirtualFree(tramp, 0, MEM_RELEASE);
+        slot->target = nullptr;
+        openzen::log::error("inline hook: %p stayed busy for 32 attempts; not hooked",
+                            static_cast<void*>(target));
+        return false;
+    }
 
     *original = tramp;
     openzen::log::info("inline hook: %p hooked -> %p (displaced %d bytes, tramp %p)",

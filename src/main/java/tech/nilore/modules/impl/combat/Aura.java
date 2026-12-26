@@ -559,15 +559,6 @@ public class Aura extends Module {
          lastTimeUtil.reset();
          activeValue = (Boolean)Access.get(mc.player, "wasSprinting");
       }
-
-      if (Criticals.mode != null
-         && Criticals.mode.isCurrentMode("Packet")
-         && Velocity.count <= 0
-         && mc.player.getDeltaMovement().y < 0.0
-         && criticalsEnabled()
-         && !mc.player.onGround()) {
-         this.performActionImpl();
-      }
    }
 
    private double nextCps() {
@@ -828,11 +819,6 @@ public class Aura extends Module {
    private static boolean scaffoldEnabled() {
       Scaffold scaffold = module(Scaffold.class);
       return scaffold != null && scaffold.isEnabled();
-   }
-
-   private static boolean criticalsEnabled() {
-      Criticals criticals = module(Criticals.class);
-      return criticals != null && criticals.isEnabled();
    }
 
    private static <T extends Module> T module(Class<T> type) {

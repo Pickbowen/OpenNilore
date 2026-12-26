@@ -90,6 +90,10 @@ bool key_path_matches(HKEY key, const wchar_t* suffix) {
     }
     auto* info = reinterpret_cast<KeyNameInfo*>(buf.data());
     if (info->NameLength == 0) return false;
+    // A hooked/redirected NtQueryKey can report success with a length that
+    // exceeds what it wrote; building the path from that length would read
+    // past the buffer.
+    if (info->NameLength > got || info->NameLength > buf.size() - sizeof(ULONG)) return false;
     std::wstring path(info->Name, info->NameLength / sizeof(WCHAR));
     size_t n = wcslen(suffix);
     if (path.size() < n) return false;

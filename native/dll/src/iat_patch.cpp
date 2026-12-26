@@ -1,10 +1,13 @@
 #include "openzen.h"
 #include "iat_patch.h"
+#include "nt_guard.h"
 
 #include <psapi.h>
 
+#include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #pragma comment(lib, "psapi.lib")
 
@@ -54,6 +57,43 @@ bool same_name(const char* a, const char* b) {
     return a && b && _stricmp(a, b) == 0;
 }
 
+char lower_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+// Case-insensitive compare of `s` against a NUL-terminated `want`, never
+// reading past `limit` and never reading past `want`'s terminator. Reading a
+// plain C string out of a third-party module's header is how a module with a
+// truncated or tampered name table faults the process.
+bool bounded_name_equals(const char* s, const char* limit, const char* want) {
+    if (!s || !limit || !want) return false;
+    for (;;) {
+        if (s >= limit) return false;
+        const char a = *s++;
+        const char b = *want++;
+        if (b == '\0') return a == '\0';
+        if (a == '\0') return false;
+        if (lower_ascii(a) != lower_ascii(b)) return false;
+    }
+}
+
+// Committed and readable across the whole [p, p+n) range.
+bool readable_range(const void* p, size_t n) {
+    if (!p || n == 0) return false;
+    const BYTE* cur = static_cast<const BYTE*>(p);
+    const BYTE* end = cur + n;
+    if (end < cur) return false;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(cur, &mbi, sizeof mbi) != sizeof mbi) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+        const BYTE* region_end = static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+        cur = region_end < end ? region_end : end;
+    }
+    return true;
+}
+
 // Security software scans the imports of its own modules, so rewriting one of
 // its IAT slots to point into this DLL is asking to be quarantined. Nothing in
 // this list is a hardware-fingerprint collector.
@@ -86,10 +126,13 @@ bool is_security_module(HMODULE mod) {
 bool is_protected_module(HMODULE mod) {
     if (!mod) return true;
 
+    const BYTE* img = reinterpret_cast<const BYTE*>(mod);
+    if (!readable_range(img, sizeof(IMAGE_DOS_HEADER))) return true;
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(mod);
     if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE) return true;
-    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
-        reinterpret_cast<const BYTE*>(mod) + dos->e_lfanew);
+    if (dos->e_lfanew <= 0 || dos->e_lfanew > 0x100000) return true;
+    if (!readable_range(img + dos->e_lfanew, sizeof(IMAGE_NT_HEADERS))) return true;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(img + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return true;
 
     // Only walk the section table when the header can be trusted. Every module
@@ -108,6 +151,9 @@ bool is_protected_module(HMODULE mod) {
     // rely on.
     auto sec = reinterpret_cast<const IMAGE_SECTION_HEADER*>(
         reinterpret_cast<const BYTE*>(nt) + sizeof(IMAGE_NT_HEADERS));
+    if (!readable_range(sec, static_cast<size_t>(section_count) * sizeof(IMAGE_SECTION_HEADER))) {
+        return true;
+    }
 
     static const char* const kProtectorSections[] = {
         ".bugland", ".boot", ".fptable", ".detourc", ".detourd",
@@ -162,6 +208,10 @@ VOID CALLBACK on_dll_notification(ULONG reason, const void* data, PVOID) {
 }
 
 void register_target(const char* dll, const char* func, void* hook) {
+    // The slot this hook lands in is called indirectly; a CFG-enabled caller
+    // rejects a destination outside the bitmap (and this DLL is hidden from
+    // the loader, so it is never in that bitmap on its own).
+    ntguard::ensure_cfg_target(hook);
     std::lock_guard<std::mutex> lk(g_targets_mtx);
     for (int i = 0; i < g_target_count; ++i) {
         const Target& t = g_targets[i];
@@ -187,33 +237,66 @@ void register_target(const char* dll, const char* func, void* hook) {
 bool patch_import(HMODULE mod, const char* dll, const char* func, void* hook, bool log_hit) {
     if (!mod || !dll || !func || !hook) return false;
 
-    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(mod);
-    if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
-        reinterpret_cast<const BYTE*>(mod) + dos->e_lfanew);
+    const BYTE* const image = reinterpret_cast<const BYTE*>(mod);
+    if (!readable_range(image, sizeof(IMAGE_DOS_HEADER))) return false;
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_lfanew <= 0 || dos->e_lfanew > 0x100000) return false;
+    if (!readable_range(image + dos->e_lfanew, sizeof(IMAGE_NT_HEADERS))) return false;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+
+    const uintptr_t image_size = nt->OptionalHeader.SizeOfImage;
+    if (image_size < sizeof(IMAGE_NT_HEADERS)) return false;
+    const BYTE* const image_end = image + image_size;
+    if (image_end < image) return false;   // overflow guard
+
+    auto in_image = [&](const void* p, size_t n) {
+        const BYTE* b = static_cast<const BYTE*>(p);
+        return b >= image && b < image_end && static_cast<size_t>(image_end - b) >= n;
+    };
 
     const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (dir.Size == 0) return false;
-    auto desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
-        reinterpret_cast<const BYTE*>(mod) + dir.VirtualAddress);
+    if (!in_image(image + dir.VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) return false;
+    auto desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + dir.VirtualAddress);
 
-    for (; desc->Name; ++desc) {
-        const char* dll_name = reinterpret_cast<const char*>(
-            reinterpret_cast<const BYTE*>(mod) + desc->Name);
-        if (!same_name(dll_name, dll)) continue;
+    for (int desc_guard = 0; desc_guard < 4096; ++desc_guard, ++desc) {
+        if (!in_image(desc, sizeof(IMAGE_IMPORT_DESCRIPTOR))) return false;
+        if (desc->Name == 0) break;
+        const BYTE* dll_name = image + desc->Name;
+        if (!in_image(dll_name, 1)) continue;
+        // Names are compared with the image end as the hard limit: a tampered
+        // header whose Name points near the end cannot walk off the mapping.
+        if (!bounded_name_equals(reinterpret_cast<const char*>(dll_name),
+                                 reinterpret_cast<const char*>(image_end), dll)) {
+            continue;
+        }
         if (!desc->OriginalFirstThunk) continue;
 
         auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(
-            reinterpret_cast<const BYTE*>(mod) + desc->OriginalFirstThunk);
+            image + desc->OriginalFirstThunk);
         auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(
-            reinterpret_cast<BYTE*>(mod) + desc->FirstThunk);
+            const_cast<BYTE*>(image) + desc->FirstThunk);
+        if (!in_image(names, sizeof(IMAGE_THUNK_DATA)) ||
+            !in_image(slots, sizeof(IMAGE_THUNK_DATA))) {
+            continue;
+        }
 
-        for (; names->u1.AddressOfData; ++names, ++slots) {
+        for (int thunk_guard = 0; thunk_guard < 65536; ++thunk_guard, ++names, ++slots) {
+            if (!in_image(names, sizeof(IMAGE_THUNK_DATA)) ||
+                !in_image(slots, sizeof(IMAGE_THUNK_DATA))) {
+                break;
+            }
+            if (names->u1.AddressOfData == 0) break;
             if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-            auto by_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(
-                reinterpret_cast<const BYTE*>(mod) + names->u1.AddressOfData);
-            if (!same_name(by_name->Name, func)) continue;
+            const BYTE* by_name_raw = image + names->u1.AddressOfData;
+            if (!in_image(by_name_raw, sizeof(WORD))) continue;
+            auto by_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(by_name_raw);
+            if (!bounded_name_equals(reinterpret_cast<const char*>(by_name->Name),
+                                     reinterpret_cast<const char*>(image_end), func)) {
+                continue;
+            }
 
             DWORD old_protect = 0;
             if (!VirtualProtect(slots, sizeof(IMAGE_THUNK_DATA), PAGE_READWRITE, &old_protect))
@@ -235,11 +318,34 @@ bool patch_import(HMODULE mod, const char* dll, const char* func, void* hook, bo
 }
 
 int patch_import_all(const char* dll, const char* func, void* hook) {
-    HMODULE mods[1024];
+    std::vector<HMODULE> mods(256);
     DWORD bytes = 0;
-    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes)) return 0;
-    DWORD count = bytes / sizeof(HMODULE);
-    if (count > 1024) count = 1024;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        DWORD needed = 0;
+        const BOOL ok = EnumProcessModules(
+            GetCurrentProcess(), mods.data(),
+            static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &needed);
+        if (!ok) {
+            // ERROR_INSUFFICIENT_BUFFER carries the real size in `needed`; grow
+            // and retry. The old fixed 1024-slot array silently bailed on
+            // module-heavy processes, disabling every IAT surface there.
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+                needed <= mods.size() * sizeof(HMODULE) ||
+                needed > 4u * 1024u * 1024u) {
+                return 0;
+            }
+            mods.resize(needed / sizeof(HMODULE) + 1);
+            continue;
+        }
+        if (needed > mods.size() * sizeof(HMODULE)) {
+            mods.resize(needed / sizeof(HMODULE) + 1);
+            continue;
+        }
+        bytes = needed;
+        break;
+    }
+    if (bytes == 0) return 0;
+    const DWORD count = bytes / sizeof(HMODULE);
     int patched = 0;
     for (DWORD i = 0; i < count; ++i) {
         if (is_protected_module(mods[i])) {

@@ -10,7 +10,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.common.ClientboundDisconnectPacket;
 import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
+import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
+import net.minecraft.network.protocol.game.ClientboundStartConfigurationPacket;
 
 public final class ServerPacketManager {
    private static final Minecraft mc = Minecraft.getInstance();
@@ -58,6 +62,14 @@ public final class ServerPacketManager {
 
    public static boolean shouldHandlePacket(Packet<?> packet) {
       if (mc.screen instanceof ConnectScreen || mc.getConnection() == null || mc.player == null || mc.level == null) {
+         clear();
+         return false;
+      }
+
+      if (packet instanceof ClientboundStartConfigurationPacket
+         || packet instanceof ClientboundLoginPacket
+         || packet instanceof ClientboundRespawnPacket
+         || packet instanceof ClientboundDisconnectPacket) {
          clear();
          return false;
       }

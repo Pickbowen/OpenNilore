@@ -27,6 +27,7 @@ namespace openzen {
 namespace {
 
 std::atomic<bool> g_already_attached{false};
+std::atomic<bool> g_bootstrap_claimed{false};
 
 void report_install(const char* what, int code) {
     if (code > 0) openzen::log::info("  %-32s active", what);
@@ -253,6 +254,10 @@ DWORD WINAPI inject_thread(LPVOID) {
         log::error("No JavaVM after %u ms - bootstrap gives up", kJvmWaitMs);
         return 1;
     }
+    if (!claim_bootstrap()) {
+        log::info("bootstrap already claimed (agent path); this thread exits");
+        return 0;
+    }
 
     return openzen::bootstrap_body(vm);
 }
@@ -260,6 +265,16 @@ DWORD WINAPI inject_thread(LPVOID) {
 } // namespace
 
 namespace openzen {
+
+bool claim_bootstrap() {
+    bool expected = false;
+    return g_bootstrap_claimed.compare_exchange_strong(expected, true);
+}
+
+void release_bootstrap() {
+    g_bootstrap_claimed.store(false);
+    g_already_attached.store(false);
+}
 
 DWORD bootstrap_body(JavaVM* vm) {
 
@@ -274,6 +289,7 @@ DWORD bootstrap_body(JavaVM* vm) {
     args.group = nullptr;
     if (vm->AttachCurrentThreadAsDaemon((void**)&env, &args) != JNI_OK || !env) {
         log::error("AttachCurrentThreadAsDaemon failed");
+        release_bootstrap();
         return 2;
     }
     log::info("Attached bootstrap thread to JavaVM");
@@ -283,6 +299,7 @@ DWORD bootstrap_body(JavaVM* vm) {
     std::wstring jar_path;
     if (!jar::extract_embedded(jar_path)) {
         vm->DetachCurrentThread();
+        release_bootstrap();
         return 3;
     }
 
@@ -302,7 +319,7 @@ DWORD bootstrap_body(JavaVM* vm) {
     if (!game_loader) {
         log::error("Minecraft class never became available within deadline; "
                    "clearing idempotence so a later inject can retry");
-        g_already_attached.store(false);
+        release_bootstrap();
         vm->DetachCurrentThread();
         return 4;
     }
@@ -324,6 +341,7 @@ DWORD bootstrap_body(JavaVM* vm) {
         jar::delete_silently(jar_path);
         env->DeleteLocalRef(game_loader);
         vm->DetachCurrentThread();
+        release_bootstrap();
         return 9;
     }
 #endif
@@ -341,7 +359,7 @@ DWORD bootstrap_body(JavaVM* vm) {
 
     if (!installed) {
         log::error("bootstrap failed on both paths");
-        g_already_attached.store(false);
+        release_bootstrap();
         return 8;
     }
     log::info("bootstrap complete");
@@ -395,7 +413,7 @@ DWORD WINAPI bootstrap_launcher(LPVOID) {    openzen::log::init();
         Sleep(250);
     }
     openzen::log::error("spawn_hidden failed 40x - giving up; clearing idempotence");
-    g_already_attached.store(false);
+    openzen::release_bootstrap();
     return 0;
 }
 

@@ -113,10 +113,16 @@ public class Velocity extends Module {
 
    @EventTarget
    public void onClientWorld(EventClientWorld event) {
-      if (ServerPacketManager.active) {
-         ServerPacketManager.clear();
-      }
+      this.reset();
+   }
 
+   @EventTarget
+   public void onRespawn(EventRespawn event) {
+      this.reset();
+   }
+
+   private void reset() {
+      ServerPacketManager.clear();
       this.reductionTarget = null;
       this.fireballCooldownTicks = 0;
       activeValue = false;
@@ -380,7 +386,9 @@ public class Velocity extends Module {
 
    @EventTarget
    public void onForward(EventMoveInput event) {
-      if (mc.screen == null && (activeValue && ServerPacketManager.active || count > 0)) {
+      if (mc.screen == null
+         && mc.player != null
+         && (activeValue && ServerPacketManager.active && mc.player.fallDistance == 0.0F || count > 0)) {
          event.setForward(1.0F);
          event.setStrafe(0.0F);
          event.setModified(true);
@@ -390,23 +398,6 @@ public class Velocity extends Module {
 
       if (count > 0) {
          event.setJump(false);
-      }
-
-      // Reference asks KillAura.isValidTarget here, which is a *geometry* test (aim ray reaches the
-      // box). The local Aura.isValidTarget is a target-class filter with no ray at all, so reusing it
-      // degraded this gate to "the aura holds something legal" and suppressed the jump pass whether
-      // or not the crosshair was actually on the target.
-      if (activeValue
-         && ServerPacketManager.active
-         && Criticals.isPacketMode()
-         && count <= 0
-         && tech.nilore.utils.MovementUtils.countData <= 1
-         && Aura.target != null
-         && mc.screen == null) {
-         Rotation active = RotationManager.getActiveRotation();
-         if (RotationUtils.isHovered(active.getYaw(), active.getPitch(), 3.0, Aura.target.getBoundingBox())) {
-            event.setJump(false);
-         }
       }
    }
 

@@ -17,6 +17,7 @@ import net.minecraft.client.multiplayer.prediction.PredictiveAction;
 import net.minecraft.network.ServerboundPacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.common.ClientboundDisconnectPacket;
 import net.minecraft.network.protocol.common.ClientboundKeepAlivePacket;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.server.RunningOnDifferentThreadException;
@@ -182,7 +183,9 @@ public class PacketUtils {
          && !(packet instanceof ClientboundTeleportEntityPacket)
          && !(packet instanceof ClientboundEntityPositionSyncPacket)
          && !(packet instanceof ClientboundKeepAlivePacket)
-         && !(packet instanceof ClientboundDamageEventPacket);
+         && !(packet instanceof ClientboundDamageEventPacket)
+         && !(packet instanceof ClientboundStartConfigurationPacket)
+         && !(packet instanceof ClientboundDisconnectPacket);
    }
 
    private static PacketFlow resolveNetworkSide(Class<?> clazz) {
